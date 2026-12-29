@@ -1,0 +1,10 @@
+{"events":[
+  {"type":"key","name":"Down"},
+  {"type":"prepare-confirmation"},
+  {"type":"remember"},
+  {"type":"key","name":"Ctrl-,"},
+  {"type":"settings"},
+  {"type":"check-cancel"},
+  {"type":"key","name":"Escape"},
+  {"type":"restored"}
+]}

@@ -1,0 +1,33 @@
+[package]
+name = "possu-platform-windows"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+possu-core.workspace = true
+raw-window-handle = "0.6"
+arboard = { version = "3.6", default-features = false }
+clipboard-win = { version = "5.5", optional = true }
+global-hotkey = { version = "0.11", default-features = false }
+windows-registry = "0.6"
+known-folders = "1"
+winapi-util = "0.1.11"
+memmap2 = "0.9.12"
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Dwm","Win32_Graphics_Gdi", "Win32_UI_HiDpi","Win32_UI_Input_Pointer","Win32_UI_Input_Ime","Win32_UI_Controls_Dialogs",
+    "Win32_System_LibraryLoader","Win32_System_Registry", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com",
+    "Win32_System_IO", "Win32_System_Ioctl",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading", "Win32_System_Shutdown", "Win32_UI_Shell",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"
+] }
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_System_Com", "Win32_Storage_FileSystem", "ApplicationModel_DataTransfer", "Foundation_Collections", "Win32_System_WinRT"] }
+possu-capture = { workspace = true, optional = true }
+tempfile = {version="3",optional=true}
+png = {version="0.18",optional=true}
+zeno = {version="0.3.3",optional=true}
+
+[features]
+visual-test = []
+capture = ["windows-sys/Win32_System_SystemInformation","windows/Win32_System_Com_StructuredStorage","windows/Win32_System_Variant","windows/Win32_Media_MediaFoundation","dep:tempfile","dep:clipboard-win","dep:possu-capture","dep:png","dep:zeno"]

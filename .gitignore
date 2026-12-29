@@ -1,0 +1,37 @@
+# Rust 构建产物和 rustfmt 备份
+/target/
+**/*.rs.bk
+
+# 本地开发环境
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
+.env
+.env.local
+.env.*.local
+
+# 脚本依赖和缓存
+node_modules/
+__pycache__/
+*.pyc
+
+# 设计归档、评审打包脚本和验收产物仅在本地保留
+/scripts/visual/pack-*.cjs
+/design/**
+!/design/state.md
+!/design/tokens/
+!/design/tokens/*.md
+
+# 保留截图场景、光标和笔刷生成脚本读取的源文件
+!/design/prototypes/
+!/design/prototypes/capture-edit.html
+!/design/prototypes/capture-picker.html
+!/design/reference/
+!/design/reference/cursor-101/
+!/design/reference/cursor-101/stitch.html
+!/design/reference/strokes-83/
+!/design/reference/strokes-83/marker.html
+!/design/reference/strokes-83/pen.html

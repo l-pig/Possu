@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Possu — 屏幕截图与标注</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "surface-variant": "#e0e3e5",
+            "on-tertiary": "#ffffff",
+            "on-tertiary-fixed": "#360f00",
+            "surface-dim": "#d8dadc",
+            "surface-container-highest": "#e0e3e5",
+            "on-secondary-fixed": "#131b2e",
+            "tertiary-fixed": "#ffdbcd",
+            "outline-variant": "#c3c6d7",
+            "surface": "#f7f9fb",
+            "background": "#f7f9fb",
+            "on-primary": "#ffffff",
+            "primary-container": "#2563eb",
+            "secondary-container": "#dae2fd",
+            "surface-tint": "#0053db",
+            "on-surface-variant": "#434655",
+            "on-primary-fixed": "#00174b",
+            "on-surface": "#191c1e",
+            "error-container": "#ffdad6",
+            "on-secondary": "#ffffff",
+            "surface-bright": "#f7f9fb",
+            "on-secondary-fixed-variant": "#3f465c",
+            "on-primary-container": "#eeefff",
+            "secondary-fixed-dim": "#bec6e0",
+            "surface-container-low": "#f2f4f6",
+            "secondary": "#565e74",
+            "inverse-on-surface": "#eff1f3",
+            "on-background": "#191c1e",
+            "surface-container-lowest": "#ffffff",
+            "on-error": "#ffffff",
+            "inverse-primary": "#b4c5ff",
+            "on-primary-fixed-variant": "#003ea8",
+            "primary-fixed-dim": "#b4c5ff",
+            "on-tertiary-container": "#ffede6",
+            "outline": "#737686",
+            "tertiary-container": "#bc4800",
+            "surface-container-high": "#e6e8ea",
+            "error": "#ba1a1a",
+            "tertiary": "#943700",
+            "on-tertiary-fixed-variant": "#7d2d00",
+            "secondary-fixed": "#dae2fd",
+            "primary-fixed": "#dbe1ff",
+            "tertiary-fixed-dim": "#ffb596",
+            "primary": "#004ac6",
+            "surface-container": "#eceef0",
+            "inverse-surface": "#2d3133",
+            "on-secondary-container": "#5c647a",
+            "on-error-container": "#93000a"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "space-md": "0.75rem",
+            "space-sm": "0.5rem",
+            "gutter": "0.75rem",
+            "margin": "1rem",
+            "space-xl": "1.5rem",
+            "space-xs": "0.25rem",
+            "space-lg": "1rem"
+          },
+          "fontFamily": {
+            "headline-md": ["Inter"],
+            "headline-sm": ["Inter"],
+            "body-sm": ["Inter"],
+            "headline-lg": ["Inter"],
+            "body-md": ["Inter"],
+            "label-lg": ["Inter"],
+            "label-sm": ["JetBrains Mono"],
+            "body-lg": ["Inter"],
+            "label-md": ["Inter"]
+          },
+          "fontSize": {
+            "headline-md": ["18px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "headline-sm": ["15px", { "lineHeight": "20px", "fontWeight": "600" }],
+            "body-sm": ["12px", { "lineHeight": "16px", "fontWeight": "400" }],
+            "headline-lg": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "label-lg": ["13px", { "lineHeight": "18px", "fontWeight": "500" }],
+            "label-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0.02em", "fontWeight": "500" }],
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+            "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      user-select: none;
+    }
+    .scrim-cutout {
+      box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.45);
+    }
+    .mosaic-block {
+      background-image: 
+        linear-gradient(45deg, #cbd5e1 25%, transparent 25%), 
+        linear-gradient(-45deg, #cbd5e1 25%, transparent 25%), 
+        linear-gradient(45deg, transparent 75%, #94a3b8 75%), 
+        linear-gradient(-45deg, transparent 75%, #cbd5e1 75%);
+      background-size: 12px 12px;
+      background-position: 0 0, 0 6px, 6px -6px, -6px 0px;
+      background-color: #e2e8f0;
+    }
+    .loupe-grid {
+      background-image: 
+        linear-gradient(to right, rgba(255,255,255,0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.22) 1px, transparent 1px);
+      background-size: 10px 10px;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body-md overflow-hidden select-none w-screen h-screen relative">
+<!-- 1. FICTIONAL WINDOWS DESKTOP WORKSPACE (BACKGROUND) -->
+<div class="absolute inset-0 bg-surface-container-low flex flex-col">
+<!-- Subtle Windows-like App Window Frame in Background -->
+<div class="flex-1 m-6 rounded-xl bg-surface-container-lowest border border-outline-variant/70 shadow-sm flex flex-col overflow-hidden">
+<!-- Window Title Bar -->
+<div class="h-10 bg-surface-container-low border-b border-outline-variant/60 px-4 flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary text-[18px]">terminal</span>
+<span class="font-label-md text-label-md text-on-surface">Possu Cloud Console — API 网关配置</span>
+</div>
+<div class="flex items-center gap-3 text-on-surface-variant">
+<span class="material-symbols-outlined text-[16px]">minimize</span>
+<span class="material-symbols-outlined text-[16px]">crop_square</span>
+<span class="material-symbols-outlined text-[16px]">close</span>
+</div>
+</div>
+<!-- Window Body: Sidebar + Main Workspace -->
+<div class="flex-1 flex">
+<!-- Left Nav Rail -->
+<div class="w-52 bg-surface-container-low/60 border-r border-outline-variant/50 p-4 flex flex-col gap-1.5">
+<div class="px-3 py-2 rounded-lg text-on-surface-variant font-label-md text-label-md flex items-center gap-2.5">
+<span class="material-symbols-outlined text-[18px]">dashboard</span>
+<span>概览面板</span>
+</div>
+<div class="px-3 py-2 rounded-lg bg-secondary-container/70 text-primary font-label-md text-label-md flex items-center gap-2.5">
+<span class="material-symbols-outlined text-[18px]">key</span>
+<span>API 密钥与配额</span>
+</div>
+<div class="px-3 py-2 rounded-lg text-on-surface-variant font-label-md text-label-md flex items-center gap-2.5">
+<span class="material-symbols-outlined text-[18px]">webhook</span>
+<span>Webhook 回调</span>
+</div>
+<div class="px-3 py-2 rounded-lg text-on-surface-variant font-label-md text-label-md flex items-center gap-2.5">
+<span class="material-symbols-outlined text-[18px]">monitoring</span>
+<span>实时日志</span>
+</div>
+</div>
+<!-- Main Content Area (Partially covered by the active selection) -->
+<div class="flex-1 p-8 bg-surface">
+<div class="max-w-4xl mx-auto space-y-6">
+<div class="flex items-center justify-between">
+<div>
+<h1 class="font-headline-lg text-headline-lg text-on-surface">API 网关与密钥管理</h1>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-1">管理生产环境微服务访问凭证与速率限制策略</p>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Windows Taskbar Hint at Bottom -->
+<div class="h-10 bg-surface-container/90 border-t border-outline-variant/60 px-6 flex items-center justify-between text-on-surface-variant font-label-sm text-label-sm">
+<div class="flex items-center gap-4">
+<span class="material-symbols-outlined text-[18px] text-primary">grid_view</span>
+<span>搜索应用、文件或命令...</span>
+</div>
+<div class="flex items-center gap-4">
+<span>ZH</span>
+<span>14:32</span>
+</div>
+</div>
+</div>
+<!-- 2. ACTIVE SELECTION REGION (BRIGHT, UN-DIMMED, WITH SCRIM OUTSIDE) -->
+<div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+<div class="relative w-[840px] h-[520px] pointer-events-auto">
+<!-- Scrim & Selection Border -->
+<div class="absolute inset-0 border-[1.5px] border-primary-container scrim-cutout z-10 pointer-events-none"></div>
+<!-- 8 Resize Handles (4 corners + 4 midpoints) -->
+<div class="absolute -top-1 -left-1 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-nwse-resize"></div>
+<div class="absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-ns-resize"></div>
+<div class="absolute -top-1 -right-1 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-nesw-resize"></div>
+<div class="absolute top-1/2 -translate-y-1/2 -left-1 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-ew-resize"></div>
+<div class="absolute top-1/2 -translate-y-1/2 -right-1 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-ew-resize"></div>
+<div class="absolute -bottom-1 -left-1 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-nesw-resize"></div>
+<div class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-ns-resize"></div>
+<div class="absolute -bottom-1 -right-1 w-2 h-2 bg-surface-container-lowest border border-primary-container z-20 cursor-nwse-resize"></div>
+<!-- Top-Left Dimension Badge -->
+<div class="absolute -top-8 left-0 z-30 flex items-center gap-2 px-2.5 py-1 rounded bg-inverse-surface/90 text-inverse-on-surface font-label-sm text-label-sm shadow-md backdrop-blur-sm"><span>840 × 520</span><span class="opacity-40">|</span><span class="opacity-80">单击标注选中 · Del 删除 · ESC 取消</span></div>
+<!-- INSIDE THE SELECTION: FICTIONAL API CONFIGURATION CARD + ANNOTATIONS -->
+<div class="w-full h-full bg-surface-container-lowest p-6 flex flex-col justify-between overflow-hidden relative">
+<!-- Header inside captured region -->
+<div class="flex items-center justify-between pb-4 border-b border-outline-variant/60">
+<div class="flex items-center gap-3">
+<div class="w-9 h-9 rounded-lg bg-primary-fixed flex items-center justify-center text-primary">
+<span class="material-symbols-outlined text-[20px]">api</span>
+</div>
+<div>
+<h2 class="font-headline-md text-headline-md text-on-surface">生产环境网关节点 (cn-east-1)</h2>
+<p class="font-body-sm text-body-sm text-on-surface-variant">最后更新: 2025-02-24 14:18 · 状态: 运行中</p>
+</div>
+</div>
+<!-- Action Button (Target of Red Arrow) -->
+<button class="px-3.5 py-1.5 rounded-lg bg-primary-container text-on-primary font-label-md text-label-md flex items-center gap-1.5 shadow-sm">
+<span class="material-symbols-outlined text-[16px]">refresh</span>
+<span>轮换密钥</span>
+</button>
+</div>
+<!-- Metrics Row -->
+<div class="grid grid-cols-3 gap-4 my-4">
+<div class="p-4 rounded-lg bg-surface-container-low border border-outline-variant/50 relative">
+<div class="font-label-md text-label-md text-on-surface-variant">今日请求量</div>
+<div class="font-headline-lg text-headline-lg text-on-surface mt-1">1,284,920</div>
+<div class="font-label-sm text-label-sm text-primary mt-1">+12.4% 较昨日</div>
+</div>
+<!-- Key Metric Highlighted by Red Rectangle Annotation -->
+<div class="p-4 rounded-lg bg-surface-container-low border border-outline-variant/50 relative">
+<div class="font-label-md text-label-md text-on-surface-variant">平均响应延迟 (P95)</div>
+<div class="font-headline-lg text-headline-lg text-on-surface mt-1">18.4 ms</div>
+<div class="font-label-sm text-label-sm text-on-surface-variant mt-1">SLA 达标率 99.98%</div>
+<!-- ANNOTATION 1: Red Rounded Rectangle Highlight -->
+<div class="absolute -inset-1.5 rounded-xl border-2 border-[#ef4444] shadow-sm z-20"></div>
+</div>
+<div class="p-4 rounded-lg bg-surface-container-low border border-outline-variant/50">
+<div class="font-label-md text-label-md text-on-surface-variant">错误率 (5xx)</div>
+<div class="font-headline-lg text-headline-lg text-on-surface mt-1">0.02%</div>
+<div class="font-label-sm text-label-sm text-on-surface-variant mt-1">过去 24 小时无告警</div>
+</div>
+</div>
+<!-- API Credentials Table / Card -->
+<div class="rounded-lg border border-outline-variant/70 bg-surface p-4 space-y-3">
+<div class="flex items-center justify-between">
+<span class="font-headline-sm text-headline-sm text-on-surface">访问凭证与管理员联系信息</span>
+<span class="px-2 py-0.5 rounded bg-secondary-container text-on-secondary-container font-label-sm text-label-sm">TLS 1.3 已启用</span>
+</div>
+<div class="grid grid-cols-2 gap-4 pt-1">
+<div>
+<div class="font-label-sm text-label-sm text-on-surface-variant mb-1">Secret API Key</div>
+<!-- ANNOTATION 3: Mosaic / Blur Privacy Redaction Block -->
+<div class="h-8 rounded border border-outline-variant/80 px-2.5 flex items-center justify-between bg-surface-container-lowest">
+<div class="mosaic-block w-48 h-4 rounded-sm"></div>
+<span class="material-symbols-outlined text-[16px] text-on-surface-variant">visibility_off</span>
+</div>
+</div>
+<div>
+<div class="font-label-sm text-label-sm text-on-surface-variant mb-1">运维负责人邮箱</div>
+<div class="h-8 rounded border border-outline-variant/80 px-2.5 flex items-center justify-between bg-surface-container-lowest">
+<span class="font-label-sm text-label-sm text-on-surface">ops-gateway@possu.dev</span>
+<span class="material-symbols-outlined text-[16px] text-on-surface-variant">content_copy</span>
+</div>
+</div>
+</div>
+</div>
+<!-- ANNOTATION 2: Red Directional Arrow pointing to "轮换密钥" button -->
+<svg class="absolute top-12 right-24 w-36 h-24 pointer-events-none z-20" fill="none" viewbox="0 0 140 90">
+<path d="M12 76 C 45 68, 85 45, 122 14" stroke="#ef4444" stroke-linecap="round" stroke-width="2.5"></path>
+<path d="M111 13 L124 12 L120 25" stroke="#ef4444" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"></path>
+</svg>
+<!-- ANNOTATION 4: Numbered Step Badge "1" in #2563eb circle -->
+<div class="absolute top-28 right-12 w-7 h-7 rounded-full bg-primary-container text-on-primary font-label-md text-label-md flex items-center justify-center shadow-md ring-2 ring-surface-container-lowest z-20">
+          1
+        </div>
+<div class="absolute inset-0 pointer-events-none z-20"><svg class="w-full h-full" fill="none" viewbox="0 0 840 520"><path d="M738 415 L738 358" stroke="#ef4444" stroke-linecap="round" stroke-width="2.5"></path><path d="M738 349 L732 361 L744 361 Z" fill="#ef4444"></path></svg><div class="absolute top-[345px] left-[734px] w-2 h-2 rounded-full bg-surface-container-lowest border border-primary-container shadow-sm" title="箭头尖端锚点"></div><div class="absolute top-[412px] left-[734px] w-2 h-2 rounded-full bg-surface-container-lowest border border-primary-container shadow-sm" title="圆标边缘锚点"></div><div class="absolute top-[416px] left-[724px] w-7 h-7 rounded-full bg-[#ef4444] text-on-primary font-label-md text-label-md flex items-center justify-center shadow-md ring-2 ring-surface-container-lowest">2<div class="absolute -inset-1 rounded-full border border-primary-container pointer-events-none"></div><div class="absolute h-8 px-2 rounded-lg bg-surface-container-lowest/95 backdrop-blur-md border border-outline-variant/80 shadow-lg flex items-center gap-1.5 whitespace-nowrap pointer-events-auto" style="top: -36px; right: 38px;"><span class="w-3.5 h-3.5 rounded-full bg-[#ef4444] ring-1 ring-offset-1 ring-primary-container"></span><div class="w-px h-3.5 bg-outline-variant/80"></div><button class="w-5 h-5 rounded flex items-center justify-center text-primary-container bg-primary-container/10" title="切换箭头样式"><svg class="w-3.5 h-3.5" fill="none" viewbox="0 0 16 16"><path d="M3 13L12 4" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"></path><path d="M13 3L7.5 4.5L11.5 8.5L13 3Z" fill="currentColor"></path></svg></button><div class="flex items-center h-5 bg-surface-container/90 border border-outline-variant/70 rounded px-1 gap-0.5" title="线条粗细 (px)"><span class="font-label-sm text-[11px] text-on-surface font-medium">2</span><span class="font-label-sm text-[10px] text-on-surface-variant">px</span><div class="flex flex-col -space-y-0.5 pl-0.5"><button class="text-[6px] leading-none text-on-surface-variant hover:text-primary-container">▲</button><button class="text-[6px] leading-none text-on-surface-variant hover:text-primary-container">▼</button></div></div><div class="w-px h-3.5 bg-outline-variant/80"></div><button class="h-6 px-2 rounded flex items-center gap-1 text-on-surface-variant hover:bg-error-container hover:text-error font-label-sm text-label-sm transition-colors" title="删除选中标注 (Del)"><span class="material-symbols-outlined text-[15px]">delete</span><span>删除 (Del)</span></button></div></div></div></div>
+<!-- 3. PIXEL MAGNIFIER (LOUPE) NEAR BOTTOM-RIGHT CORNER -->
+<div class="absolute -bottom-6 -right-36 z-30 w-[120px] rounded-lg overflow-hidden border border-outline-variant bg-inverse-surface shadow-xl pointer-events-none">
+<!-- 120x120px Zoomed Pixel Lens -->
+<div class="w-[120px] h-[120px] relative bg-surface-container-lowest overflow-hidden">
+<!-- Simulated zoomed pixels -->
+<div class="absolute inset-0 grid grid-cols-6 grid-rows-6">
+<div class="bg-surface-container-low"></div><div class="bg-surface-container-low"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-surface-container-lowest"></div><div class="bg-surface-container-lowest"></div>
+<div class="bg-surface-container-low"></div><div class="bg-surface-container-low"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-surface-container-lowest"></div><div class="bg-surface-container-lowest"></div>
+<div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div>
+<div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div>
+<div class="bg-surface-container-lowest"></div><div class="bg-surface-container-lowest"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-surface-container-low"></div><div class="bg-surface-container-low"></div>
+<div class="bg-surface-container-lowest"></div><div class="bg-surface-container-lowest"></div><div class="bg-primary-container"></div><div class="bg-primary-container"></div><div class="bg-surface-container-low"></div><div class="bg-surface-container-low"></div>
+</div>
+<!-- 1px Crosshair Grid -->
+<div class="absolute inset-0 loupe-grid"></div>
+<!-- Center Target Pixel Highlight -->
+<div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 border border-on-primary ring-1 ring-inverse-surface"></div>
+</div>
+<!-- Compact Dark Footer -->
+<div class="px-2 py-1.5 bg-inverse-surface text-inverse-on-surface font-label-sm text-label-sm leading-tight space-y-0.5">
+<div class="flex items-center justify-between">
+<span class="opacity-75">RGB</span>
+<span>37, 99, 235</span>
+</div>
+<div class="flex items-center justify-between">
+<span class="text-inverse-primary">#2563EB</span>
+<span class="opacity-80">1120,680</span>
+</div>
+</div>
+</div>
+<!-- 4. FLOATING ANNOTATION & ACTION TOOLBAR (BOTTOM-RIGHT BELOW SELECTION) -->
+<div class="absolute z-30 flex flex-col items-end gap-2" style="top: calc(100% + 12px); right: 0;">
+<!-- 5. SECONDARY SUB-BAR (CONTEXTUAL TOOL OPTIONS) -->
+<div class="h-8 px-2.5 rounded-lg bg-surface-container-lowest/95 backdrop-blur-md border border-outline-variant/80 shadow-lg flex items-center gap-3"><div class="flex items-center bg-surface-container/90 rounded p-0.5 gap-0.5"><button class="px-1.5 h-5 rounded text-[10px] font-label-sm text-on-surface-variant hover:text-on-surface transition-colors" title="普通步骤编号">普通</button><button class="px-1.5 h-5 rounded text-[10px] font-label-sm bg-surface-container-lowest text-primary-container shadow-sm transition-colors" title="带箭头步骤标注">带箭头</button></div><div class="w-px h-3.5 bg-outline-variant/80"></div><div class="flex items-center gap-1" id="arrow-style-options"><button class="w-5 h-5 rounded flex items-center justify-center bg-primary-container/10 text-primary-container transition-colors" title="直线实心箭头"><svg class="w-3.5 h-3.5" fill="none" viewbox="0 0 16 16"><path d="M3 13L12 4" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"></path><path d="M13 3L7.5 4.5L11.5 8.5L13 3Z" fill="currentColor"></path></svg></button><button class="w-5 h-5 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" title="曲线实心箭头"><svg class="w-3.5 h-3.5" fill="none" viewbox="0 0 16 16"><path d="M2.5 12.5C5.5 11.5 9.5 8.5 12 4.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.6"></path><path d="M13 3L8 4.8L11.5 8L13 3Z" fill="currentColor"></path></svg></button><button class="w-5 h-5 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" title="空心线框箭头"><svg class="w-3.5 h-3.5" fill="none" viewbox="0 0 16 16"><path d="M3 13L10.5 5.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.6"></path><path d="M13 3L7.5 4.5L11.5 8.5L13 3Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.4"></path></svg></button><button class="w-5 h-5 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" title="双头箭头"><svg class="w-3.5 h-3.5" fill="none" viewbox="0 0 16 16"><path d="M4 12L12 4" stroke="currentColor" stroke-linecap="round" stroke-width="1.6"></path><path d="M13 3L8.5 4.2L11.8 7.5L13 3Z" fill="currentColor"></path><path d="M3 13L7.5 11.8L4.2 8.5L3 13Z" fill="currentColor"></path></svg></button></div><div class="w-px h-3.5 bg-outline-variant/80"></div><div class="flex items-center gap-1.5" id="stroke-options"><div class="flex items-center h-5 bg-surface-container/90 border border-outline-variant/70 rounded px-1.5 gap-1" title="线条粗细 (px)"><input aria-label="线条粗细" class="w-3.5 bg-transparent text-center font-label-sm text-[11px] text-on-surface focus:outline-none p-0 border-0" type="text" value="2"/><span class="font-label-sm text-[10px] text-on-surface-variant">px</span><div class="flex flex-col -space-y-0.5 border-l border-outline-variant/60 pl-1"><button class="text-[6px] leading-none text-on-surface-variant hover:text-primary-container" title="增大">▲</button><button class="text-[6px] leading-none text-on-surface-variant hover:text-primary-container" title="减小">▼</button></div></div></div><div class="w-px h-3.5 bg-outline-variant/80"></div><div class="flex items-center gap-1.5" id="color-options"><button class="color-btn w-4 h-4 rounded-full bg-[#ef4444] ring-2 ring-offset-1 ring-primary-container transition-transform" data-color="#ef4444" title="红色"></button><button class="color-btn w-4 h-4 rounded-full bg-[#2563eb] hover:scale-110 transition-transform" data-color="#2563eb" title="蓝色"></button><button class="color-btn w-4 h-4 rounded-full bg-[#f59e0b] hover:scale-110 transition-transform" data-color="#f59e0b" title="琥珀色"></button><button class="color-btn w-4 h-4 rounded-full bg-[#10b981] hover:scale-110 transition-transform" data-color="#10b981" title="绿色"></button><button class="color-btn w-4 h-4 rounded-full bg-[#0f172a] hover:scale-110 transition-transform" data-color="#0f172a" title="深墨色"></button><div class="w-px h-3.5 bg-outline-variant/60 mx-0.5"></div><button class="w-4 h-4 rounded-full p-[1.5px] ring-2 ring-offset-1 ring-primary-container transition-transform relative" id="custom-color-btn" style="background: conic-gradient(#ef4444, #f59e0b, #10b981, #2563eb, #8b5cf6, #ef4444);" title="自定义颜色"><span class="block w-full h-full rounded-full bg-[#2563eb] border border-surface-container-lowest"></span></button></div></div>
+<!-- MAIN FLOATING TOOLBAR -->
+<div class="h-10 px-1.5 rounded-lg bg-surface-container-lowest/95 backdrop-blur-md border border-outline-variant/80 shadow-xl flex items-center gap-1"><div class="w-5 h-8 flex items-center justify-center text-on-surface-variant opacity-60 cursor-grab" title="拖动工具条"><span class="material-symbols-outlined text-[16px]">drag_indicator</span></div><button class="tool-btn w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" data-tool="select" title="选择/移动 (V)"><span class="material-symbols-outlined text-[19px]">arrow_selector_tool</span></button>
+<!-- Drawing Tools -->
+<button class="tool-btn w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" data-tool="rect" title="矩形 (R)"><span class="material-symbols-outlined text-[19px]">rectangle</span></button>
+<button class="tool-btn w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" data-tool="ellipse" title="椭圆 (O)">
+<span class="material-symbols-outlined text-[19px]">circle</span>
+</button>
+<button class="tool-btn w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" data-tool="arrow" title="箭头 (A)">
+<span class="material-symbols-outlined text-[19px]">north_east</span>
+</button>
+<button class="tool-btn w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" data-tool="brush" title="画笔 (P)">
+<span class="material-symbols-outlined text-[19px]">draw</span>
+</button>
+<button class="tool-btn w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" data-tool="mosaic" title="马赛克 / 模糊 (M)">
+<span class="material-symbols-outlined text-[19px]">blur_on</span>
+</button>
+<button class="tool-btn w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" data-tool="text" title="文字 (T)">
+<span class="material-symbols-outlined text-[19px]">title</span>
+</button>
+<button class="tool-btn w-8 h-8 rounded flex items-center justify-center bg-primary-container/10 text-primary-container transition-colors relative" data-tool="step" title="步骤序号 (N)"><span class="material-symbols-outlined text-[19px]">looks_one</span><div class="absolute left-1/2 -translate-x-1/2 px-2 py-1 rounded bg-inverse-surface text-inverse-on-surface font-label-sm text-label-sm shadow-md whitespace-nowrap flex items-center gap-1.5 pointer-events-none -bottom-9"><span>步骤标注</span><span class="px-1 rounded bg-surface-container-lowest/20 text-[10px]">N</span></div></button>
+<!-- Divider -->
+<div class="w-px h-5 bg-outline-variant/80 mx-0.5"></div>
+<!-- History -->
+<button class="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" title="撤销 (Ctrl+Z)">
+<span class="material-symbols-outlined text-[19px]">undo</span>
+</button>
+<button class="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors opacity-40" title="重做 (Ctrl+Y)">
+<span class="material-symbols-outlined text-[19px]">redo</span>
+</button>
+<!-- Divider -->
+<div class="w-px h-5 bg-outline-variant/80 mx-0.5"></div>
+<!-- Output Actions -->
+<button class="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" title="贴图到桌面 (Ctrl+T / F3)">
+<span class="material-symbols-outlined text-[19px]">push_pin</span>
+</button>
+<button class="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors" title="保存本地 (Ctrl+S)">
+<span class="material-symbols-outlined text-[19px]">save</span>
+</button>
+<button class="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-error-container hover:text-error transition-colors" title="取消 (Esc)">
+<span class="material-symbols-outlined text-[19px]">close</span>
+</button>
+<!-- Primary CTA -->
+<button class="ml-1 h-7 px-3 rounded bg-primary-container hover:bg-primary text-on-primary font-label-md text-label-md flex items-center gap-1.5 shadow-sm transition-colors" title="复制并完成 (Enter / Ctrl+C)">
+<span class="material-symbols-outlined text-[16px]">check</span>
+<span>复制并完成</span>
+</button>
+</div>
+<div class="w-56 p-3 rounded-xl bg-surface-container-lowest/95 backdrop-blur-md border border-outline-variant/80 shadow-xl flex flex-col gap-2.5 pointer-events-auto" id="custom-color-picker" style="position: absolute; bottom: 52px; left: calc(100% + 12px); z-index: 40;"><div class="flex items-center justify-between"><span class="font-label-md text-[11px] font-semibold text-on-surface">自定义颜色</span><span class="font-label-sm text-[10px] text-on-surface-variant">RGB / HEX</span></div><div class="w-full h-28 rounded-lg relative overflow-hidden border border-outline-variant/60" style="background: linear-gradient(to top, #000000, transparent), linear-gradient(to right, #ffffff, #2563eb);"><div class="w-3 h-3 rounded-full border-2 border-on-primary shadow-md absolute" style="top: 18%; right: 16%;"></div></div><div class="w-full h-2.5 rounded-full relative border border-outline-variant/50" style="background: linear-gradient(to right, #ef4444, #f59e0b, #10b981, #06b6d4, #2563eb, #8b5cf6, #ef4444);"><div class="w-3.5 h-3.5 rounded-full bg-surface-container-lowest border-2 border-primary-container shadow-sm absolute top-1/2 -translate-y-1/2" style="left: 64%;"></div></div><div class="flex items-center gap-2"><div class="flex items-center rounded overflow-hidden border border-outline-variant/70 shrink-0"><div class="w-4 h-6 bg-[#ef4444]" title="当前色"></div><div class="w-4 h-6 bg-[#2563eb]" title="新颜色"></div></div><div class="flex-1 flex flex-col gap-0.5"><div class="flex items-center h-6 px-1.5 rounded bg-surface-container-low border border-outline-variant/70"><span class="font-label-sm text-[10px] text-on-surface-variant mr-1">HEX</span><input class="w-full bg-transparent font-label-sm text-[11px] text-on-surface focus:outline-none p-0 border-0" type="text" value="#2563EB"/></div><div class="font-label-sm text-[10px] text-on-surface-variant px-0.5">RGB: 37, 99, 235</div></div></div><div class="flex items-center justify-end gap-1.5 pt-1 border-t border-outline-variant/50"><button class="h-6 px-2.5 rounded text-[11px] font-label-sm text-on-surface-variant hover:bg-surface-container transition-colors">取消</button><button class="h-6 px-2.5 rounded text-[11px] font-label-sm bg-primary-container text-on-primary hover:bg-primary shadow-sm transition-colors">确定</button></div></div></div>
+</div>
+</div>
+<script>
+    // Interactive tool selection
+    document.querySelectorAll('.tool-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tool-btn').forEach(b => {
+          b.classList.remove('bg-primary-container/10', 'text-primary-container');
+          b.classList.add('text-on-surface-variant', 'hover:bg-surface-container');
+        });
+        btn.classList.add('bg-primary-container/10', 'text-primary-container');
+        btn.classList.remove('text-on-surface-variant', 'hover:bg-surface-container');
+      });
+    });
+
+    // Interactive stroke width selection
+    document.querySelectorAll('.stroke-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.stroke-btn').forEach(b => {
+          b.classList.remove('bg-primary-container/10', 'text-primary-container');
+          b.classList.add('text-on-surface-variant', 'hover:bg-surface-container');
+        });
+        btn.classList.add('bg-primary-container/10', 'text-primary-container');
+        btn.classList.remove('text-on-surface-variant', 'hover:bg-surface-container');
+      });
+    });
+
+    // Interactive color swatch selection
+    document.querySelectorAll('.color-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.color-btn').forEach(b => {
+          b.classList.remove('ring-2', 'ring-offset-1', 'ring-primary-container');
+        });
+        btn.classList.add('ring-2', 'ring-offset-1', 'ring-primary-container');
+      });
+    });
+  </script>
+</body></html>

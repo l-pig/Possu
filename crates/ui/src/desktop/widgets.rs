@@ -1,0 +1,447 @@
+//! Shared search and settings controls. CPUI owns layout, input, hit testing and painting.
+use super::*;
+use cpui::{Bitmap, Style, Ui};
+
+pub struct Icon {
+    pub name: &'static str,
+    pub view: f32,
+    pub body: &'static str,
+}
+// The bundled Material symbols contain a single monochrome SVG path.
+// Decode the path commands and let CPUI rasterize at the current DPI.
+fn draw_icon(ui: &mut Ui<'_>, g: &Icon, w: f32, h: f32, color: Color) {
+    use zeno::{Command, PathData};
+    let Some((_, data)) = g.body.split_once(" d=\"") else {
+        return;
+    };
+    let data = data.split('"').next().unwrap_or_default();
+    ui.canvas(w, h).pointer_events_none().paint(|p| {
+        let mut path = cpui::Path::new();
+        let x = |v: f32| v * w / g.view;
+        let y = |v: f32| (v + g.view) * h / g.view;
+        for command in data.commands() {
+            match command {
+                Command::MoveTo(a) => path.move_to(x(a.x), y(a.y)),
+                Command::LineTo(a) => path.line_to(x(a.x), y(a.y)),
+                Command::QuadTo(a, b) => path.quad_to(x(a.x), y(a.y), x(b.x), y(b.y)),
+                Command::CurveTo(a, b, c) => {
+                    path.cubic_to(x(a.x), y(a.y), x(b.x), y(b.y), x(c.x), y(c.y))
+                }
+                Command::Close => path.close(),
+            };
+        }
+        p.fill_path(&path, cpui::FillRule::NonZero, color);
+    });
+}
+pub struct TextEdit {
+    pub text: String,
+    pub focused: bool,
+}
+impl TextEdit {
+    pub fn new(v: &str) -> Self {
+        Self {
+            text: v.into(),
+            focused: false,
+        }
+    }
+    pub fn clear(&mut self) {
+        self.text.clear()
+    }
+}
+#[derive(Clone, Copy)]
+pub struct TextStyle(f32, f32);
+impl TextStyle {
+    pub fn new(size: f32, weight: f32) -> Self {
+        Self(size, weight)
+    }
+}
+type Action = Box<dyn FnOnce(&mut Launcher, &mut Tx)>;
+type Edit = fn(&mut Launcher) -> &mut TextEdit;
+#[derive(Default)]
+pub struct El {
+    style: Style,
+    transform: Option<(f32, f32, f32)>,
+    row: bool,
+    grow: bool,
+    scroll: bool,
+    drag: bool,
+    key: String,
+    label: String,
+    children: Vec<El>,
+    hover: Option<Color>,
+    lift: bool,
+    pressed: Option<Color>,
+    click: Option<Action>,
+    caption: Option<String>,
+    font: Option<TextStyle>,
+    color: Option<Color>,
+    wrap: bool,
+    highlight: Option<(usize, usize, Color)>,
+    image: Option<Bitmap>,
+    glyph: Option<&'static Icon>,
+    size: Option<(f32, f32)>,
+    edit: Option<Edit>,
+    placeholder: String,
+    change: Option<Action>,
+    submit: Option<Action>,
+}
+pub fn col() -> El {
+    El {
+        style: Style::column(),
+        ..Default::default()
+    }
+}
+pub fn row() -> El {
+    El {
+        style: Style::row(),
+        row: true,
+        ..Default::default()
+    }
+}
+pub fn el() -> El {
+    col()
+}
+pub fn spacer() -> El {
+    col().grow(1.)
+}
+pub fn text(v: String) -> El {
+    El {
+        caption: Some(v),
+        ..col()
+    }
+}
+pub fn text_input(_: &TextEdit, font: TextStyle) -> El {
+    col().font(font)
+}
+pub fn icon(g: &'static Icon, size: f32) -> El {
+    El {
+        glyph: Some(g),
+        ..el().size(size, size)
+    }
+}
+macro_rules! style {
+ ($name:ident,$method:ident,$($arg:ident:$ty:ty),*)=>{pub fn $name(mut self,$($arg:$ty),*)->Self{self.style=self.style.$method($($arg),*);self}};
+}
+impl El {
+    style!(absolute, absolute,);
+    style!(shadow,shadow,blur:f32,y:f32,color:Color);
+    style!(left,left,x:f32);
+    style!(top,top,y:f32);
+    // The outgoing frame is paint-only. Never replay callbacks against a new result set.
+    pub fn still(&self) -> Self {
+        Self {
+            style: self.style,
+            transform: self.transform,
+            row: self.row,
+            grow: self.grow,
+            scroll: self.scroll,
+            key: self.key.clone(),
+            children: self.children.iter().map(Self::still).collect(),
+            caption: self.caption.clone(),
+            font: self.font,
+            color: self.color,
+            wrap: self.wrap,
+            highlight: self.highlight,
+            image: self.image.clone(),
+            glyph: self.glyph,
+            size: self.size,
+            ..Default::default()
+        }
+    }
+    style!(w,w,w:f32);
+    style!(offset,offset,x:f32,y:f32);
+    style!(opacity,opacity,a:f32);
+    pub fn transform(mut self, scale: f32, x: f32, y: f32) -> Self {
+        self.transform = Some((scale, x, y));
+        self
+    }
+    style!(h,h,h:f32);
+    style!(w_full, w_fill,);
+    style!(h_full, h_fill,);
+    style!(gap,gap,n:f32);
+    style!(fill,bg,c:Color);
+    style!(padding,p,n:f32);
+    style!(px,px,n:f32);
+    style!(radius,rounded,r:f32);
+    style!(border,border,w:f32,c:Color);
+    pub fn size(mut self, w: f32, h: f32) -> Self {
+        self.size = Some((w, h));
+        self.w(w).h(h)
+    }
+    pub fn center_y(mut self) -> Self {
+        self.style = if self.row {
+            self.style.items_center()
+        } else {
+            self.style.justify_center()
+        };
+        self
+    }
+    pub fn center(mut self) -> Self {
+        self.style = self.style.items_center().justify_center();
+        self
+    }
+    pub fn clip_rounded(mut self, r: f32) -> Self {
+        self.style = self.style.rounded(r).overflow_hidden();
+        self
+    }
+    pub fn grow(mut self, _: f32) -> Self {
+        self.grow = true;
+        self
+    }
+    pub fn scroll(mut self) -> Self {
+        self.scroll = true;
+        self
+    }
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+    pub fn label(mut self, v: impl Into<String>) -> Self {
+        self.label = v.into();
+        self
+    }
+    pub fn child(mut self, v: El) -> Self {
+        self.children.push(v);
+        self
+    }
+    pub fn hover_lift(mut self, enabled: bool) -> Self {
+        self.lift = enabled;
+        self
+    }
+    pub fn hover(mut self, c: Color) -> Self {
+        self.hover = Some(c);
+        self
+    }
+    pub fn press(mut self, c: Color) -> Self {
+        self.pressed = Some(c);
+        self
+    }
+    pub fn color(mut self, c: Color) -> Self {
+        self.color = Some(c);
+        self
+    }
+    pub fn font(mut self, f: TextStyle) -> Self {
+        self.font = Some(f);
+        self
+    }
+    pub fn wrap_anywhere(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+    pub fn highlight(mut self, a: usize, b: usize, c: Color) -> Self {
+        self.highlight = Some((a, b, c));
+        self
+    }
+    pub fn window_drag(mut self) -> Self {
+        self.drag = true;
+        self
+    }
+    pub fn pixels(mut self, b: &Bitmap) -> Self {
+        self.image = Some(b.clone());
+        self
+    }
+    pub fn on_press(mut self, f: impl FnOnce(&mut Launcher, &mut Tx) + 'static) -> Self {
+        self.click = Some(Box::new(f));
+        self
+    }
+    pub fn on_edit(mut self, e: Edit) -> Self {
+        self.edit = Some(e);
+        self
+    }
+    pub fn placeholder(mut self, v: &str, _: Color) -> Self {
+        self.placeholder = v.into();
+        self
+    }
+    pub fn on_input_change(mut self, f: impl FnOnce(&mut Launcher, &mut Tx) + 'static) -> Self {
+        self.change = Some(Box::new(f));
+        self
+    }
+    pub fn on_submit(mut self, f: impl FnOnce(&mut Launcher, &mut Tx) + 'static) -> Self {
+        self.submit = Some(Box::new(f));
+        self
+    }
+    pub fn draw(self, ui: &mut Ui<'_>, s: &mut Launcher, tx: &mut Tx, parent_row: bool) {
+        self.draw_inner(ui, Some(s), tx, parent_row)
+    }
+    pub(super) fn draw_inner(
+        self,
+        ui: &mut Ui<'_>,
+        s: Option<&mut Launcher>,
+        tx: &mut Tx,
+        parent_row: bool,
+    ) {
+        if self.key.is_empty() {
+            self.paint(ui, s, tx, parent_row)
+        } else {
+            ui.key(self.key.clone(), |ui| self.paint(ui, s, tx, parent_row))
+        }
+    }
+    fn paint(
+        mut self,
+        ui: &mut Ui<'_>,
+        mut s: Option<&mut Launcher>,
+        tx: &mut Tx,
+        parent_row: bool,
+    ) {
+        let color = self.color.unwrap_or(Color::hex(0));
+        let TextStyle(size, weight) = self.font.unwrap_or(TextStyle(14., 400.));
+        if self.grow {
+            self.style = if parent_row {
+                self.style.w_fill()
+            } else {
+                self.style.h_fill()
+            };
+        }
+        if let (Some(edit), Some(s)) = (self.edit, s.as_deref_mut()) {
+            let input = edit(s);
+            let focus = input.focused || tx.focus.as_deref() == Some(&self.key);
+            input.focused = false;
+            let response = ui
+                .column()
+                .style(self.style)
+                .text_size(size)
+                .text_color(color)
+                .children(|ui| {
+                    let field = ui.text_input(&mut input.text);
+                    if tx.block_text {
+                        field.read_only()
+                    } else {
+                        field
+                    }
+                    .w_fill()
+                    .unframed()
+                    .placeholder(&self.placeholder)
+                    .response()
+                });
+            #[cfg(feature = "visual-test")]
+            if crate::visual() {
+                let r = response.rect();
+                tx.targets
+                    .insert(self.key.clone(), (r.x + r.w / 2., r.y + r.h / 2.));
+            }
+            if focus {
+                tx.focus = None;
+                ui.focus(&response);
+            }
+            if response.changed()
+                && let Some(f) = self.change
+            {
+                f(s, tx);
+                ui.request_repaint();
+            }
+            if response.submitted()
+                && let Some(f) = self.submit
+            {
+                f(s, tx);
+                ui.request_repaint();
+            }
+            return;
+        }
+        if let Some((w, h)) = self.size {
+            if let Some(g) = self.glyph {
+                draw_icon(ui, g, w, h, color);
+                return;
+            }
+            if let Some(image) = self.image {
+                ui.image(&image).size(w, h);
+                return;
+            }
+        }
+        let into = !self.key.is_empty() && tx.scroll.as_deref() == Some(&self.key);
+        if self.lift {
+            let over = tx.lifted.as_deref() == Some(self.key.as_str());
+            let lift = ui.animate_with(
+                "hover-lift",
+                over as u8 as f32,
+                cpui::Motion::new(0.28).cubic_bezier(0.22, 1., 0.36, 1.),
+            );
+            self.style = self
+                .style
+                .offset(0., -lift)
+                .ring(1., Color::hex(brand::BRAND).alpha(0.35 * lift));
+        }
+        let mut container = if self.scroll {
+            ui.scroll().style(self.style)
+        } else {
+            ui.container(self.style)
+        };
+        if let Some((scale, x, y)) = self.transform {
+            container = container.scale(scale).translate(x, y);
+        }
+        if let Some(c) = self.hover {
+            container = container.hover(|s| s.bg(c));
+        }
+        if let Some(c) = self.pressed {
+            container = container.active(|s| s.bg(c));
+        }
+        let build = |ui: &mut Ui<'_>| {
+            if let Some(v) = self.caption {
+                let weight = if weight >= 600. {
+                    cpui::FontWeight::SEMIBOLD
+                } else if weight >= 500. {
+                    cpui::FontWeight::MEDIUM
+                } else {
+                    cpui::FontWeight::NORMAL
+                };
+                if let Some((a, b, c)) = self.highlight {
+                    ui.rich_text::<()>(|r| {
+                        r.text(&v[..a]).font_weight(weight).text_color(color);
+                        r.text(&v[a..b]).font_weight(weight).text_color(c);
+                        r.text(&v[b..]).font_weight(weight).text_color(color);
+                    })
+                    .text_size(size)
+                    .truncate();
+                } else {
+                    let txt = ui
+                        .text(v)
+                        .text_size(size)
+                        .text_color(color)
+                        .font_weight(weight);
+                    if !self.wrap {
+                        txt.truncate();
+                    }
+                }
+            }
+            for child in self.children {
+                child.draw_inner(ui, s.as_deref_mut(), tx, self.row);
+            }
+        };
+        if self.lift || self.drag || self.click.is_some() || into || !self.label.is_empty() {
+            let (_, response) = container.children_with_response(build);
+            if self.lift && response.hovered() {
+                if tx.lifted.as_deref() != Some(self.key.as_str()) {
+                    tx.lifted = Some(self.key.clone());
+                    ui.request_repaint();
+                }
+            } else if tx.lifted.as_deref() == Some(self.key.as_str()) {
+                tx.lifted = None;
+                ui.request_repaint();
+            }
+            if self.drag && response.pressed() {
+                tx.begin_drag();
+            }
+            #[cfg(feature = "visual-test")]
+            if crate::visual() {
+                let r = response.rect();
+                tx.targets
+                    .insert(self.key.clone(), (r.x + r.w / 2., r.y + r.h / 2.));
+            }
+            if into {
+                ui.scroll_into_view(&response);
+                tx.scroll = None;
+            }
+            if !self.label.is_empty() {
+                ui.tooltip(&response, &self.label);
+            }
+            if response.clicked()
+                && let Some(f) = self.click
+                && let Some(s) = s
+            {
+                f(s, tx);
+                ui.request_repaint();
+            }
+        } else {
+            container.children(build);
+        }
+    }
+}

@@ -1,0 +1,15 @@
+{"events":[
+  {"type":"tap","key":"binding-8"},
+  {"type":"key","name":"7"},
+  {"type":"check-binding","index":8,"value":"7"},
+  {"type":"check-recording","index":null},
+  {"type":"tap","key":"binding-2"},
+  {"type":"key","name":"7"},
+  {"type":"check-recording","index":2},
+  {"type":"key","name":"Escape"},
+  {"type":"check-binding","index":2,"value":"Tab"},
+  {"type":"tap","key":"binding-8"},
+  {"type":"key","name":"k"},
+  {"type":"check-binding","index":8,"value":"K"},
+  {"type":"check-recording","index":null}
+]}

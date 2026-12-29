@@ -1,0 +1,1 @@
+{"events":[{"type":"tap","key":"search"},{"type":"check-selection","index":0},{"type":"key","name":"Down"},{"type":"check-selection","index":1},{"type":"key","name":"Up"},{"type":"check-selection","index":0}]}

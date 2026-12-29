@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Possu 蘸水画笔压感笔触演示</title>
+  <style>
+    :root {
+      --bg: #fdf8fa;
+      --surface: #ffffff;
+      --surface-soft: #fff5f8;
+      --border: #f3dce5;
+      --ink: #1e1b2e;
+      --muted: #6b5e6c;
+      --pink: #ff9ec7;
+      --pink-strong: #ec4899;
+      --berry: #e11d48;
+      --blue: #2563eb;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: transparent;
+      color: var(--ink);
+      line-height: 1.45;
+      user-select: none;
+    }
+
+    .demo-shell {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 12px 32px -12px rgba(30, 27, 46, 0.08);
+    }
+
+    /* Header */
+    .demo-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 20px;
+      background: linear-gradient(180deg, #fff9fb 0%, #ffffff 100%);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .nib-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .title-group h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tag-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--pink-strong);
+      border: 1px solid var(--border);
+    }
+
+    .title-group p {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn:hover {
+      background: var(--surface-soft);
+      border-color: var(--pink);
+    }
+
+    .btn-primary {
+      background: var(--ink);
+      color: #ffffff;
+      border-color: var(--ink);
+    }
+
+    .btn-primary:hover {
+      background: #2f2a45;
+      border-color: #2f2a45;
+    }
+
+    /* Toolbar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 20px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tool-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .tool-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .swatches {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 2px solid #ffffff;
+      box-shadow: 0 0 0 1px rgba(30, 27, 46, 0.18);
+      cursor: pointer;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .swatch:hover {
+      transform: scale(1.1);
+    }
+
+    .swatch.active {
+      box-shadow: 0 0 0 2px var(--pink-strong);
+      transform: scale(1.12);
+    }
+
+    .seg-group {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .seg-btn.active {
+      background: var(--surface-soft);
+      color: var(--pink-strong);
+    }
+
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    input[type="range"] {
+      width: 96px;
+      accent-color: var(--pink-strong);
+      cursor: pointer;
+    }
+
+    .mono-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink);
+      min-width: 34px;
+    }
+
+    /* Canvas Stage */
+    .canvas-stage {
+      position: relative;
+      height: 360px;
+      background-color: #ffffff;
+      background-image:
+        linear-gradient(to right, rgba(243, 220, 229, 0.45) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(243, 220, 229, 0.45) 1px, transparent 1px);
+      background-size: 24px 24px;
+      overflow: hidden;
+      cursor: none;
+      touch-action: none;
+    }
+
+    canvas#inkCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .stage-hint {
+      position: absolute;
+      left: 16px;
+      top: 14px;
+      pointer-events: none;
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(6px);
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hint-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--pink-strong);
+    }
+
+    /* Custom floating dip-pen cursor */
+    #penCursor {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 32px;
+      height: 32px;
+      pointer-events: none;
+      z-index: 9999;
+      display: none;
+      will-change: transform;
+      filter: drop-shadow(0 2px 3px rgba(30, 27, 46, 0.22));
+    }
+
+    /* Telemetry footer */
+    .telemetry {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1.4fr;
+      gap: 12px;
+      padding: 12px 20px;
+      background: var(--surface-soft);
+      border-top: 1px solid var(--border);
+      align-items: center;
+    }
+
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .metric-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .pressure-bar-track {
+      flex: 1;
+      height: 8px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .pressure-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--pink) 0%, var(--pink-strong) 70%, var(--berry) 100%);
+      border-radius: 999px;
+      transition: width 0.05s linear;
+    }
+
+    .spark-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    canvas#pressureSpark {
+      width: 150px;
+      height: 26px;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-shell">
+    <header class="demo-header">
+      <div class="brand-row">
+        <div class="nib-badge" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 32 32">
+            <path d="M4 28 L6.2 18.8 L11.5 16.5 L15.5 20.5 L13.2 25.8 Z"
+                  fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+            <line x1="4.4" y1="27.6" x2="9.8" y2="22.2" stroke="#1E1B2E" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="10.4" cy="21.6" r="1.2" fill="#EC4899"/>
+            <path d="M12.2 17.2 L23.5 5.9 C24.6 4.8 26.2 4.8 27.1 5.7 C28 6.6 28 8.2 26.9 9.3 L15.6 20.6 Z"
+                  fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="title-group">
+          <h1>
+            L-Pig 蘸水画笔压感笔触演示
+            <span class="tag-pill">possu-pen · (4, 28)</span>
+          </h1>
+          <p>支持数位笔真实压感（PointerEvent.pressure）与鼠标速度动态模拟：慢运笔蓄墨变粗，快撇出锋收尖。</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="btn" id="replayBtn" type="button">重播笔触示例</button>
+        <button class="btn btn-primary" id="clearBtn" type="button">清空画布</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="tool-group">
+        <span class="tool-label">墨水色</span>
+        <div class="swatches" id="inkSwatches">
+          <button class="swatch active" data-color="#1E1B2E" style="background:#1E1B2E" title="桦木深墨"></button>
+          <button class="swatch" data-color="#EC4899" style="background:#EC4899" title="北欧小猪粉"></button>
+          <button class="swatch" data-color="#E11D48" style="background:#E11D48" title="浆果红"></button>
+          <button class="swatch" data-color="#2563EB" style="background:#2563EB" title="峡湾蓝"></button>
+        </div>
+      </div>
+
+      <div class="tool-group">
+        <span class="tool-label">笔尖规格</span>
+        <div class="seg-group" id="nibPresets">
+          <button class="seg-btn" data-min="1.0" data-max="5.5" type="button">极细针锋</button>
+          <button class="seg-btn active" data-min="1.6" data-max="11.0" type="button">标准蘸水</button>
+          <button class="seg-btn" data-min="2.4" data-max="17.5" type="button">弹性宽锋</button>
+        </div>
+      </div>
+
+      <div class="tool-group">
+        <span class="tool-label">鼠标模拟压感</span>
+        <div class="slider-wrap">
+          <input id="flexSlider" type="range" min="0.4" max="1.6" step="0.1" value="1.0" />
+          <span class="mono-val" id="flexVal">1.0×</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="canvas-stage" id="canvasStage">
+      <div class="stage-hint" id="stageHint">
+        <span class="hint-dot"></span>
+        <span>在画布上拖拽书写 · 按住 <strong>Shift</strong> 可强压蓄墨</span>
+      </div>
+      <canvas id="inkCanvas"></canvas>
+    </div>
+
+    <footer class="telemetry">
+      <div class="metric-card">
+        <span class="metric-label">输入源 / 压力</span>
+        <div class="pressure-bar-track">
+          <div class="pressure-bar-fill" id="pressureFill"></div>
+        </div>
+        <span class="metric-value" id="pressureText">0%</span>
+      </div>
+
+      <div class="metric-card">
+        <span class="metric-label">实时笔锋宽度</span>
+        <span class="metric-value" id="widthText">1.6 px</span>
+      </div>
+
+      <div class="spark-wrap">
+        <span class="metric-label" id="sourceLabel">鼠标速度模拟</span>
+        <canvas id="pressureSpark" width="150" height="26"></canvas>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Custom Floating Dip Pen Cursor (hotspot 4, 28) -->
+  <div id="penCursor" aria-hidden="true">
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+      <path d="M4 28 L6.2 18.8 L11.5 16.5 L15.5 20.5 L13.2 25.8 Z"
+            fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+      <line id="nibSlit" x1="4.4" y1="27.6" x2="9.8" y2="22.2" stroke="#1E1B2E" stroke-width="1.3" stroke-linecap="round"/>
+      <circle id="nibInkDot" cx="10.4" cy="21.6" r="1.1" fill="#EC4899"/>
+      <path d="M12.2 17.2 L23.5 5.9 C24.6 4.8 26.2 4.8 27.1 5.7 C28 6.6 28 8.2 26.9 9.3 L15.6 20.6 Z"
+            fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+    </svg>
+  </div>
+
+  <script>
+    const stage = document.getElementById("canvasStage");
+    const canvas = document.getElementById("inkCanvas");
+    const ctx = canvas.getContext("2d");
+    const penCursor = document.getElementById("penCursor");
+    const nibInkDot = document.getElementById("nibInkDot");
+    const nibSlit = document.getElementById("nibSlit");
+
+    const pressureFill = document.getElementById("pressureFill");
+    const pressureText = document.getElementById("pressureText");
+    const widthText = document.getElementById("widthText");
+    const sourceLabel = document.getElementById("sourceLabel");
+    const sparkCanvas = document.getElementById("pressureSpark");
+    const sparkCtx = sparkCanvas.getContext("2d");
+
+    let inkColor = "#1E1B2E";
+    let minWidth = 1.6;
+    let maxWidth = 11.0;
+    let flexMultiplier = 1.0;
+
+    let isDrawing = false;
+    let shiftDown = false;
+    let points = [];
+    let lastPressure = 0.35;
+    let sparkHistory = new Array(38).fill(0.15);
+
+    function resizeCanvas() {
+      const rect = stage.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function updateTelemetry(pressure, width, pointerType) {
+      const pct = Math.round(pressure * 100);
+      pressureFill.style.width = pct + "%";
+      pressureText.textContent = pct + "%";
+      widthText.textContent = width.toFixed(1) + " px";
+      sourceLabel.textContent = pointerType === "pen" ? "数位笔真实压感" : "鼠标速度模拟";
+
+      // Reflect nib flex on floating cursor
+      nibSlit.setAttribute("stroke-width", (1.1 + pressure * 1.4).toFixed(2));
+      nibInkDot.setAttribute("r", (1.0 + pressure * 0.9).toFixed(2));
+      nibInkDot.setAttribute("fill", inkColor);
+
+      sparkHistory.push(pressure);
+      if (sparkHistory.length > 38) sparkHistory.shift();
+      drawSpark();
+    }
+
+    function drawSpark() {
+      const w = sparkCanvas.width;
+      const h = sparkCanvas.height;
+      sparkCtx.clearRect(0, 0, w, h);
+      sparkCtx.beginPath();
+      sparkHistory.forEach((val, idx) => {
+        const x = (idx / (sparkHistory.length - 1)) * w;
+        const y = h - 3 - val * (h - 6);
+        if (idx === 0) sparkCtx.moveTo(x, y);
+        else sparkCtx.lineTo(x, y);
+      });
+      sparkCtx.strokeStyle = "#EC4899";
+      sparkCtx.lineWidth = 1.8;
+      sparkCtx.lineJoin = "round";
+      sparkCtx.lineCap = "round";
+      sparkCtx.stroke();
+    }
+
+    function computePressure(e, prevPt, now) {
+      // Native pen pressure if available and non-default
+      if (e.pointerType === "pen" && typeof e.pressure === "number" && e.pressure > 0) {
+        return Math.max(0.05, Math.min(1, e.pressure * flexMultiplier));
+      }
+      if (shiftDown) {
+        return Math.min(1, lastPressure * 0.6 + 0.92 * 0.4);
+      }
+      if (!prevPt) return 0.42;
+
+      const dt = Math.max(1, now - prevPt.t);
+      const dist = Math.hypot(e.offsetX - prevPt.x, e.offsetY - prevPt.y);
+      const velocity = dist / dt; // px per ms
+
+      // Slow movement -> heavy ink; fast movement -> crisp hairline
+      const raw = Math.max(0.08, Math.min(1, (1.0 - Math.min(velocity / 2.2, 0.9)) * flexMultiplier));
+      return lastPressure * 0.68 + raw * 0.32;
+    }
+
+    function pressureToWidth(p) {
+      const eased = Math.pow(p, 1.25);
+      return minWidth + (maxWidth - minWidth) * eased;
+    }
+
+    function drawSegment(p0, p1, p2, color) {
+      const steps = Math.max(4, Math.ceil(Math.hypot(p2.x - p0.x, p2.y - p0.y) / 2));
+      ctx.fillStyle = color;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const inv = 1 - t;
+        const x = inv * inv * p0.x + 2 * inv * t * p1.x + t * t * p2.x;
+        const y = inv * inv * p0.y + 2 * inv * t * p1.y + t * t * p2.y;
+        const w = inv * inv * p0.w + 2 * inv * t * p1.w + t * t * p2.w;
+
+        ctx.beginPath();
+        ctx.arc(x, y, w * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function renderDot(x, y, w, color) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, y, w * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    stage.addEventListener("pointerenter", e => {
+      penCursor.style.display = "block";
+      penCursor.style.transform = `translate3d(${e.clientX - 4}px, ${e.clientY - 28}px, 0)`;
+    });
+
+    stage.addEventListener("pointerleave", () => {
+      penCursor.style.display = "none";
+      isDrawing = false;
+      points = [];
+    });
+
+    stage.addEventListener("pointerdown", e => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      stage.setPointerCapture(e.pointerId);
+      isDrawing = true;
+      const now = performance.now();
+      const p = computePressure(e, null, now);
+      lastPressure = p;
+      const w = pressureToWidth(p);
+      const pt = { x: e.offsetX, y: e.offsetY, t: now, w };
+      points = [pt];
+      renderDot(pt.x, pt.y, w, inkColor);
+      updateTelemetry(p, w, e.pointerType);
+    });
+
+    stage.addEventListener("pointermove", e => {
+      penCursor.style.display = "block";
+      penCursor.style.transform = `translate3d(${e.clientX - 4}px, ${e.clientY - 28}px, 0)`;
+
+      if (!isDrawing) return;
+      const now = performance.now();
+      const prev = points[points.length - 1];
+      const p = computePressure(e, prev, now);
+      lastPressure = p;
+      const w = pressureToWidth(p);
+      const pt = { x: e.offsetX, y: e.offsetY, t: now, w };
+      points.push(pt);
+
+      if (points.length >= 3) {
+        const a = points[points.length - 3];
+        const b = points[points.length - 2];
+        const c = points[points.length - 1];
+        const mid1 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, w: (a.w + b.w) / 2 };
+        const mid2 = { x: (b.x + c.x) / 2, y: (b.y + c.y) / 2, w: (b.w + c.w) / 2 };
+        drawSegment(mid1, b, mid2, inkColor);
+      } else {
+        drawSegment(prev, prev, pt, inkColor);
+      }
+
+      updateTelemetry(p, w, e.pointerType);
+    });
+
+    function endStroke() {
+      if (!isDrawing) return;
+      isDrawing = false;
+      points = [];
+    }
+
+    stage.addEventListener("pointerup", endStroke);
+    stage.addEventListener("pointercancel", endStroke);
+
+    window.addEventListener("keydown", e => {
+      if (e.key === "Shift") shiftDown = true;
+    });
+    window.addEventListener("keyup", e => {
+      if (e.key === "Shift") shiftDown = false;
+    });
+
+    // Controls
+    document.getElementById("inkSwatches").addEventListener("click", e => {
+      const btn = e.target.closest(".swatch");
+      if (!btn) return;
+      inkColor = btn.dataset.color;
+      document.querySelectorAll("#inkSwatches .swatch").forEach(s => s.classList.remove("active"));
+      btn.classList.add("active");
+      nibInkDot.setAttribute("fill", inkColor);
+    });
+
+    document.getElementById("nibPresets").addEventListener("click", e => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      minWidth = parseFloat(btn.dataset.min);
+      maxWidth = parseFloat(btn.dataset.max);
+      document.querySelectorAll("#nibPresets .seg-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+    });
+
+    const flexSlider = document.getElementById("flexSlider");
+    const flexVal = document.getElementById("flexVal");
+    flexSlider.addEventListener("input", () => {
+      flexMultiplier = parseFloat(flexSlider.value);
+      flexVal.textContent = flexMultiplier.toFixed(1) + "×";
+    });
+
+    document.getElementById("clearBtn").addEventListener("click", () => {
+      const rect = stage.getBoundingClientRect();
+      ctx.clearRect(0, 0, rect.width, rect.height);
+    });
+
+    // Sample calligraphy / annotation flourish
+    let replayTimer = null;
+    function playSampleStrokes() {
+      if (replayTimer) clearTimeout(replayTimer);
+      const rect = stage.getBoundingClientRect();
+      ctx.clearRect(0, 0, rect.width, rect.height);
+
+      // Build two expressive sample strokes: a "Possu" swirl + an annotation underline/arrow
+      const w = rect.width;
+      const h = rect.height;
+
+      const stroke1 = [];
+      for (let i = 0; i <= 90; i++) {
+        const t = i / 90;
+        const x = w * 0.14 + t * (w * 0.42);
+        const y = h * 0.50 + Math.sin(t * Math.PI * 2.6) * 52 * (1 - t * 0.35) - t * 18;
+        const p = 0.18 + 0.78 * Math.pow(Math.sin(t * Math.PI), 0.7) * (0.55 + 0.45 * Math.cos(t * Math.PI * 4));
+        stroke1.push({ x, y, p, color: "#1E1B2E" });
+      }
+
+      const stroke2 = [];
+      for (let i = 0; i <= 55; i++) {
+        const t = i / 55;
+        const x = w * 0.62 + t * (w * 0.24);
+        const y = h * 0.62 - Math.sin(t * Math.PI) * 70;
+        const p = 0.12 + 0.85 * Math.sin(t * Math.PI);
+        stroke2.push({ x, y, p, color: "#EC4899" });
+      }
+
+      const all = [...stroke1, null, ...stroke2];
+      let idx = 0;
+      let prev = null;
+
+      function step() {
+        if (idx >= all.length) {
+          updateTelemetry(0.18, pressureToWidth(0.18), "mouse");
+          return;
+        }
+        const cur = all[idx++];
+        if (!cur) {
+          prev = null;
+          replayTimer = setTimeout(step, 90);
+          return;
+        }
+        const width = pressureToWidth(cur.p);
+        if (prev) {
+          drawSegment(
+            { x: prev.x, y: prev.y, w: prev.w },
+            { x: (prev.x + cur.x) / 2, y: (prev.y + cur.y) / 2, w: (prev.w + width) / 2 },
+            { x: cur.x, y: cur.y, w: width },
+            cur.color
+          );
+        } else {
+          renderDot(cur.x, cur.y, width, cur.color);
+        }
+        updateTelemetry(cur.p, width, "mouse");
+        prev = { x: cur.x, y: cur.y, w: width };
+        replayTimer = setTimeout(step, 10);
+      }
+      step();
+    }
+
+    document.getElementById("replayBtn").addEventListener("click", playSampleStrokes);
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+    drawSpark();
+    playSampleStrokes();
+  </script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+{"events":[
+ {"type":"frames","count":24},
+ {"type":"tap","key":"result-1"},{"type":"check-page","clips":true}
+]}

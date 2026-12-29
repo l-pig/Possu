@@ -1,0 +1,6 @@
+{"events":[
+  {"type":"tap","key":"binding-8"},
+  {"type":"key","name":"`"},
+  {"type":"check-binding","index":8,"value":"`"},
+  {"type":"check-recording","index":null}
+]}

@@ -1,0 +1,13 @@
+[package]
+name = "possu-capture"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bytemuck = "1"
+zeno = "0.3.3"
+unicode-segmentation = "1.14"
+png = "0.18"
+possu-core.workspace = true
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

@@ -1,0 +1,1157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Possu 小猪专属截图指针系统 (L-Pig)</title>
+<style>
+  :root {
+    --bg: #fdf8fa;
+    --surface: #ffffff;
+    --surface-subtle: #fff5f8;
+    --border: #f3dce5;
+    --border-strong: #e8c2d1;
+    --text: #1e1b2e;
+    --text-muted: #5b536b;
+    --text-subtle: #7e7491;
+    --accent: #ec4899;
+    --accent-soft: #fce7f3;
+    --danger: #e11d48;
+    --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    --sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    padding: 28px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .container {
+    max-width: 1124px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  /* Header */
+  .header {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 22px 26px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    box-shadow: 0 2px 10px rgba(236, 72, 153, 0.06);
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .brand-logo {
+    width: 46px;
+    height: 46px;
+    border-radius: 13px;
+    background: linear-gradient(135deg, #fff1f5, #fce7f3);
+    border: 1.5px solid #f9a8d4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #db2777;
+  }
+
+  .eyebrow-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #db2777;
+  }
+
+  h1 {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+
+  .subtitle {
+    font-size: 13px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .segmented {
+    display: inline-flex;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .seg-btn.active {
+    background: var(--surface);
+    color: #db2777;
+    box-shadow: 0 1px 2px rgba(30, 27, 46, 0.08);
+  }
+
+  .toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 12px;
+    border-radius: 9px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .toggle-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: #be185d;
+  }
+
+  /* Brand DNA Strip */
+  .dna-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+
+  .dna-pill {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 13px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .dna-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .dna-tag {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #be185d;
+    background: var(--accent-soft);
+    padding: 1px 7px;
+    border-radius: 4px;
+  }
+
+  .dna-desc {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* Sections */
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .section-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0 2px;
+  }
+
+  .section-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .section-count {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-subtle);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .card:hover {
+    border-color: var(--accent);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 18px rgba(236, 72, 153, 0.12);
+  }
+
+  .card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(236, 72, 153, 0.25);
+  }
+
+  .stage {
+    position: relative;
+    height: 110px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-bottom: 1px solid var(--border);
+    cursor: none;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .stage[data-bg="light"] {
+    background-color: #ffffff;
+    background-image: radial-gradient(#f3d0df 1px, transparent 1px);
+    background-size: 12px 12px;
+  }
+
+  .stage[data-bg="dark"] {
+    background-color: #161322;
+    background-image: radial-gradient(#372f52 1px, transparent 1px);
+    background-size: 12px 12px;
+  }
+
+  .stage[data-bg="checker"] {
+    background-color: #e2e8f0;
+    background-image:
+      linear-gradient(45deg, #94a3b8 25%, transparent 25%),
+      linear-gradient(-45deg, #94a3b8 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #94a3b8 75%),
+      linear-gradient(-45deg, transparent 75%, #94a3b8 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+
+  .preview-box {
+    position: relative;
+    width: 64px;
+    height: 64px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .preview-box svg {
+    width: 64px;
+    height: 64px;
+    display: block;
+    filter: drop-shadow(0 2px 4px rgba(30, 27, 46, 0.2));
+  }
+
+  .grid-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border: 1px dashed rgba(225, 29, 72, 0.35);
+    background-image:
+      linear-gradient(to right, rgba(126, 116, 145, 0.14) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(126, 116, 145, 0.14) 1px, transparent 1px);
+    background-size: 8px 8px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+  }
+
+  .hotspot-dot {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    margin-left: -5px;
+    margin-top: -5px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+  }
+
+  .hotspot-dot::before,
+  .hotspot-dot::after {
+    content: "";
+    position: absolute;
+    background: var(--danger);
+  }
+
+  .hotspot-dot::before {
+    left: 4px;
+    top: 0;
+    width: 2px;
+    height: 10px;
+  }
+
+  .hotspot-dot::after {
+    top: 4px;
+    left: 0;
+    width: 10px;
+    height: 2px;
+  }
+
+  body.show-hotspot .grid-overlay,
+  body.show-hotspot .hotspot-dot {
+    opacity: 1;
+  }
+
+  .stage-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(30, 27, 46, 0.78);
+    color: #fff5f8;
+  }
+
+  .card-body {
+    padding: 12px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+  }
+
+  .card-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .card-id {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: #be185d;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: 4px;
+    align-self: flex-start;
+  }
+
+  .card-desc {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.45;
+    margin-top: 2px;
+  }
+
+  /* Floating Cursor */
+  .sim-cursor {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 32px;
+    height: 32px;
+    pointer-events: none;
+    z-index: 9999;
+    display: none;
+    filter: drop-shadow(0 2px 3px rgba(30, 27, 46, 0.28));
+    will-change: transform;
+  }
+
+  .sim-cursor svg {
+    width: 32px;
+    height: 32px;
+    display: block;
+  }
+
+  /* Sandbox */
+  .sandbox-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+
+  .sandbox-header {
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: var(--surface-subtle);
+  }
+
+  .sandbox-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .active-cursor-pill {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #be185d;
+    background: var(--accent-soft);
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+
+  .hint-text {
+    font-size: 12px;
+    color: var(--text-subtle);
+  }
+
+  .sandbox-area {
+    position: relative;
+    height: 180px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    cursor: none;
+    user-select: none;
+  }
+
+  .sandbox-area[data-bg="light"] {
+    background: linear-gradient(135deg, #fff5f8 0%, #fce7f3 100%);
+  }
+
+  .sandbox-area[data-bg="dark"] {
+    background: linear-gradient(135deg, #161322 0%, #27213c 100%);
+  }
+
+  .sandbox-area[data-bg="checker"] {
+    background-color: #cbd5e1;
+    background-image:
+      linear-gradient(45deg, #64748b 25%, transparent 25%),
+      linear-gradient(-45deg, #64748b 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #64748b 75%),
+      linear-gradient(-45deg, transparent 75%, #64748b 75%);
+    background-size: 24px 24px;
+    background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+  }
+
+  .sim-marquee {
+    position: absolute;
+    border: 1.5px dashed #ec4899;
+    background: rgba(236, 72, 153, 0.14);
+    pointer-events: none;
+    display: none;
+    z-index: 2;
+  }
+
+  .sim-marquee-size {
+    position: absolute;
+    left: 0;
+    top: -22px;
+    background: #1e1b2e;
+    color: #fff5f8;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .mock-window {
+    width: 430px;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(30, 27, 46, 0.12);
+    border-radius: 12px;
+    padding: 13px 16px;
+    box-shadow: 0 10px 26px rgba(30, 27, 46, 0.14);
+    pointer-events: none;
+  }
+
+  .mock-win-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #5b536b;
+  }
+
+  .mock-win-dots {
+    display: flex;
+    gap: 5px;
+  }
+
+  .mock-win-dots span {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #f9a8d4;
+  }
+
+  .mock-win-content {
+    display: grid;
+    grid-template-columns: 76px 1fr;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .mock-thumb {
+    height: 50px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #f472b6, #fb7185);
+  }
+
+  .mock-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mock-line {
+    height: 8px;
+    border-radius: 4px;
+    background: #f3dce5;
+  }
+
+  .mock-line.short {
+    width: 62%;
+  }
+
+  @media (max-width: 960px) {
+    .grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .dna-bar {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+</head>
+<body class="show-hotspot">
+  <div class="container">
+    <header class="header">
+      <div class="brand-row">
+        <div class="brand-logo">
+          <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+            <path d="M8 12 L7 5 L13 9 C14.8 8.3 17.2 8.3 19 9 L25 5 L24 12 C25.4 13.7 26 15.8 26 18 C26 23 21.5 26.5 16 26.5 C10.5 26.5 6 23 6 18 C6 15.8 6.6 13.7 8 12 Z"
+                  fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.8" stroke-linejoin="round"/>
+            <ellipse cx="16" cy="19.5" rx="5.2" ry="3.8" fill="#FFD6E8" stroke="#1E1B2E" stroke-width="1.5"/>
+            <circle cx="14.2" cy="19.5" r="1" fill="#1E1B2E"/>
+            <circle cx="17.8" cy="19.5" r="1" fill="#1E1B2E"/>
+            <circle cx="11.5" cy="14.5" r="1.2" fill="#1E1B2E"/>
+            <circle cx="20.5" cy="14.5" r="1.2" fill="#1E1B2E"/>
+          </svg>
+        </div>
+        <div>
+          <span class="eyebrow"><span class="eyebrow-dot"></span>Possu · Finnish "Piglet" · Signature by L-Pig</span>
+          <h1>Possu 小猪专属截图指针系统</h1>
+          <p class="subtitle">将芬兰「小猪」意象（猪鼻准星、小猪耳、卷尾巴、小猪蹄）融入 20 枚高频截图指针，兼具品牌印记与像素级精度</p>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="segmented" id="bgSwitcher" role="group" aria-label="背景切换">
+          <button class="seg-btn active" data-bg="light">浅色桌面</button>
+          <button class="seg-btn" data-bg="dark">深色桌面</button>
+          <button class="seg-btn" data-bg="checker">混合壁纸</button>
+        </div>
+        <button class="toggle-btn active" id="hotspotToggle" type="button">
+          <span>显示热区</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Possu Brand DNA -->
+    <section class="dna-bar">
+      <div class="dna-pill">
+        <div class="dna-title">
+          <span>北欧小猪粉 × 桦木深墨</span>
+          <span class="dna-tag">#FF7EB6 + #1E1B2E</span>
+        </div>
+        <p class="dna-desc">保留 1.5px 桦木深墨外描边，确保小猪粉与雪白核心在任意桌面壁纸上都不丢失轮廓。</p>
+      </div>
+      <div class="dna-pill">
+        <div class="dna-title">
+          <span>克制的品牌符号融入</span>
+          <span class="dna-tag">Aim First</span>
+        </div>
+        <p class="dna-desc">猪鼻双孔、卷尾巴、小猪耳仅作为结构点缀，绝不遮挡左上角或中心的关键瞄准像素。</p>
+      </div>
+      <div class="dna-pill">
+        <div class="dna-title">
+          <span>L-Pig 开发者印记</span>
+          <span class="dna-tag">Easter Egg</span>
+        </div>
+        <p class="dna-desc">画笔笔杆与印章工具中暗藏 L-Pig 专属标识，让工具自带作者温度。</p>
+      </div>
+    </section>
+
+    <div id="sectionsRoot"></div>
+
+    <section class="sandbox-card">
+      <div class="sandbox-header">
+        <div class="sandbox-title">
+          <span>Possu 实时指针测试画布</span>
+          <span class="active-cursor-pill" id="activeCursorLabel">possu-aim · (16, 16)</span>
+        </div>
+        <span class="hint-text">悬停卡片或在此画布拖拽框选，体验 Possu 小猪指针手感</span>
+      </div>
+      <div class="sandbox-area" id="sandboxArea" data-bg="light">
+        <div class="sim-marquee" id="simMarquee"><span class="sim-marquee-size" id="simMarqueeSize">0 × 0</span></div>
+        <div class="mock-window">
+          <div class="mock-win-bar">
+            <span>Possu Capture · Preview</span>
+            <div class="mock-win-dots"><span></span><span></span><span></span></div>
+          </div>
+          <div class="mock-win-content">
+            <div class="mock-thumb"></div>
+            <div class="mock-lines">
+              <div class="mock-line"></div>
+              <div class="mock-line short"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="sim-cursor" id="simCursor" aria-hidden="true"></div>
+
+  <script>
+    const CURSORS = [
+      // 1. Selection & Capture
+      {
+        id: "possu-aim",
+        category: "selection",
+        name: "猪鼻准星 (区域选区)",
+        hotspot: [16, 16],
+        desc: "十字准星中心融入极简猪鼻椭圆，双鼻孔对称辅助视觉居中，中心 1px 留白不遮挡目标像素。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <g stroke="#1E1B2E" stroke-width="3.2" stroke-linecap="round">
+            <line x1="16" y1="3" x2="16" y2="9.5"/>
+            <line x1="16" y1="22.5" x2="16" y2="29"/>
+            <line x1="3" y1="16" x2="8.5" y2="16"/>
+            <line x1="23.5" y1="16" x2="29" y2="16"/>
+          </g>
+          <g stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+            <line x1="16" y1="3" x2="16" y2="9.5"/>
+            <line x1="16" y1="22.5" x2="16" y2="29"/>
+            <line x1="3" y1="16" x2="8.5" y2="16"/>
+            <line x1="23.5" y1="16" x2="29" y2="16"/>
+          </g>
+          <ellipse cx="16" cy="16" rx="6.2" ry="4.5" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5"/>
+          <circle cx="13.8" cy="16" r="1.1" fill="#1E1B2E"/>
+          <circle cx="18.2" cy="16" r="1.1" fill="#1E1B2E"/>
+        </svg>`
+      },
+      {
+        id: "possu-ear-arrow",
+        category: "selection",
+        name: "小猪耳主指针",
+        hotspot: [6, 4],
+        desc: "Windows 默认指向箭头搭配微圆润猪耳角标，用于智能窗口探测与工具栏点击。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M6 4 L6 21 L10.5 17 L13.5 23 L16 21.8 L13 15.8 L18.5 15.8 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M18 22 L17.5 18 L21 20 C22.2 19.6 23.8 19.6 25 20 L28.5 18 L28 22 C28.8 23.2 29 24.5 29 25.5 C29 28 26.3 29.8 23 29.8 C19.7 29.8 17 28 17 25.5 C17 24.5 17.2 23.2 18 22 Z"
+                fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.3" stroke-linejoin="round"/>
+          <circle cx="21.5" cy="25.2" r="0.9" fill="#1E1B2E"/>
+          <circle cx="24.5" cy="25.2" r="0.9" fill="#1E1B2E"/>
+        </svg>`
+      },
+      {
+        id: "possu-trotter-move",
+        category: "selection",
+        name: "小猪蹄移动",
+        hotspot: [16, 16],
+        desc: "四向移动箭头中心嵌入可爱分瓣小猪蹄印，拖拽选区或移动标注图层时触发。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M16 3 L12.5 7.5 H19.5 Z M16 29 L12.5 24.5 H19.5 Z M3 16 L7.5 12.5 V19.5 Z M29 16 L24.5 12.5 V19.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.4" stroke-linejoin="round"/>
+          <path d="M11 17.5 C11 13.5 13 11 15 11 V15.5 H17 V11 C19 11 21 13.5 21 17.5 C21 20 19 21.5 16 21.5 C13 21.5 11 20 11 17.5 Z"
+                fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-tail-resize-nwse",
+        category: "selection",
+        name: "卷尾对角缩放 (↖↘)",
+        hotspot: [16, 16],
+        desc: "左上与右下角锚点共用；实心高反差箭头搭配居中粉嫩螺旋小猪尾。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M5 5 L13.5 5.8 L10.3 9 L13 11.7 L11.7 13 L9 10.3 L5.8 13.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M27 27 L18.5 26.2 L21.7 23 L19 20.3 L20.3 19 L23 21.7 L26.2 18.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <circle cx="16" cy="16" r="5.2" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5"/>
+          <path d="M13.5 16.2 C13.5 14 16.8 13.5 17.5 15.5 C18 17 16.2 18.2 15 17.2 C14.3 16.6 14.8 15.5 15.8 15.7"
+                fill="none" stroke="#1E1B2E" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-tail-resize-nesw",
+        category: "selection",
+        name: "卷尾对角缩放 (↗↙)",
+        hotspot: [16, 16],
+        desc: "右上与左下角锚点共用，调整选区副对角边界。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M27 5 L18.5 5.8 L21.7 9 L19 11.7 L20.3 13 L23 10.3 L26.2 13.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M5 27 L13.5 26.2 L10.3 23 L13 20.3 L11.7 19 L9 21.7 L5.8 18.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <circle cx="16" cy="16" r="5.2" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5"/>
+          <path d="M13.5 16.2 C13.5 14 16.8 13.5 17.5 15.5 C18 17 16.2 18.2 15 17.2 C14.3 16.6 14.8 15.5 15.8 15.7"
+                fill="none" stroke="#1E1B2E" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-tail-resize-ns",
+        category: "selection",
+        name: "卷尾垂直缩放 (↕)",
+        hotspot: [16, 16],
+        desc: "上边与下边控制点共用，仅调整选区垂直高度。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M16 3 L10.5 9.5 H14.8 V12 H17.2 V9.5 H21.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M16 29 L10.5 22.5 H14.8 V20 H17.2 V22.5 H21.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <circle cx="16" cy="16" r="5.2" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5"/>
+          <path d="M13.5 16.2 C13.5 14 16.8 13.5 17.5 15.5 C18 17 16.2 18.2 15 17.2 C14.3 16.6 14.8 15.5 15.8 15.7"
+                fill="none" stroke="#1E1B2E" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-tail-resize-ew",
+        category: "selection",
+        name: "卷尾水平缩放 (↔)",
+        hotspot: [16, 16],
+        desc: "左边与右边控制点共用，仅调整选区水平宽度。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M3 16 L9.5 10.5 V14.8 H12 V17.2 H9.5 V21.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M29 16 L22.5 10.5 V14.8 H20 V17.2 H22.5 V21.5 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <circle cx="16" cy="16" r="5.2" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5"/>
+          <path d="M13.5 16.2 C13.5 14 16.8 13.5 17.5 15.5 C18 17 16.2 18.2 15 17.2 C14.3 16.6 14.8 15.5 15.8 15.7"
+                fill="none" stroke="#1E1B2E" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-forbidden",
+        category: "selection",
+        name: "越界 / 禁用态",
+        hotspot: [16, 16],
+        desc: "选区外无效操作或受保护窗口区域提示，以浆果红禁区环明确阻断。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <circle cx="16" cy="16" r="10.5" fill="#FFF5F8" stroke="#1E1B2E" stroke-width="1.6"/>
+          <circle cx="16" cy="16" r="7.5" fill="none" stroke="#E11D48" stroke-width="2.4"/>
+          <line x1="10.8" y1="10.8" x2="21.2" y2="21.2" stroke="#E11D48" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      // 2. Annotation & Drawing
+      {
+        id: "possu-shape",
+        category: "annotation",
+        name: "几何图形 (矩形 / 椭圆)",
+        hotspot: [9, 9],
+        desc: "左上角精简十字准星定位起笔点，右下角粉墨圆角矩形角标提示图形绘制。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <g stroke="#1E1B2E" stroke-width="3.2" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <g stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <rect x="16" y="16" width="12" height="10" rx="2.5" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5"/>
+          <rect x="18" y="18" width="8" height="6" rx="1" fill="none" stroke="#EC4899" stroke-width="1.6"/>
+        </svg>`
+      },
+      {
+        id: "possu-arrow",
+        category: "annotation",
+        name: "矢量箭头标注",
+        hotspot: [9, 9],
+        desc: "十字准星对准箭头起点，右下角粉色指向箭头提示拖拽生成标注。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <g stroke="#1E1B2E" stroke-width="3.2" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <g stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <path d="M16 27 L25.5 17.5 M25.5 17.5 H19.5 M25.5 17.5 V23.5" fill="none" stroke="#1E1B2E" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M16 27 L25.5 17.5 M25.5 17.5 H19.5 M25.5 17.5 V23.5" fill="none" stroke="#FF9EC7" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-text",
+        category: "annotation",
+        name: "文字标注 (I-Beam)",
+        hotspot: [15, 16],
+        desc: "标准工字文本指针搭配小猪粉 T 字徽章，点击截图区域即可输入批注文字。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M11 6 H19 M15 6 V26 M11 26 H19" fill="none" stroke="#1E1B2E" stroke-width="3.4" stroke-linecap="round"/>
+          <path d="M11 6 H19 M15 6 V26 M11 26 H19" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/>
+          <rect x="20" y="19" width="9" height="9" rx="2.5" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.3"/>
+          <path d="M22 21.5 H27 M24.5 21.5 V26" stroke="#1E1B2E" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-eraser",
+        category: "annotation",
+        name: "小猪橡皮擦",
+        hotspot: [6, 25],
+        desc: "粉白双色倾斜橡皮擦，左下角擦除边对齐像素，用于局部擦除涂鸦笔迹。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M5 21 L17 9 L26 16 L14 28 H7 Z" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M11 15 L17 9 L26 16 L20 22 Z" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-pen",
+        category: "annotation",
+        name: "L-Pig 蘸水画笔",
+        hotspot: [4, 28],
+        desc: "纤细金属开叉笔尖配修长粉白笔杆与小猪鼻尾冠（双鼻孔点），精细勾画且自带 L-Pig 专属印记。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M4 28 L6.2 18.8 L11.5 16.5 L15.5 20.5 L13.2 25.8 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <line x1="4.4" y1="27.6" x2="9.8" y2="22.2" stroke="#1E1B2E" stroke-width="1.3" stroke-linecap="round"/>
+          <circle cx="10.4" cy="21.6" r="1.1" fill="#EC4899"/>
+          <path d="M12.2 17.2 L21.8 7.6 L25.4 11.2 L15.6 20.6 Z"
+                fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <circle cx="25.2" cy="7.2" r="4.3" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5"/>
+          <circle cx="24.0" cy="6.6" r="1.05" fill="#1E1B2E"/>
+          <circle cx="26.4" cy="7.8" r="1.05" fill="#1E1B2E"/>
+        </svg>`
+      },
+      {
+        id: "possu-highlighter",
+        category: "annotation",
+        name: "玉米金荧光笔",
+        hotspot: [5, 27],
+        desc: "粗管平切马克笔头 + 底部半透明荧光色带，一眼区分“划重点”与“画实线”。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <rect x="4" y="24.5" width="16" height="4.5" rx="2" fill="rgba(250, 204, 21, 0.55)" stroke="#CA8A04" stroke-width="1"/>
+          <path d="M5 27 L6.5 22 L10.5 26 L7.5 27.5 Z" fill="#FACC15" stroke="#1E1B2E" stroke-width="1.4" stroke-linejoin="round"/>
+          <path d="M7.5 21 L18.5 7.5 L25.5 14.5 L12 25.5 Z" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M18.5 7.5 L22.5 3.5 L29.5 10.5 L25.5 14.5 Z" fill="#FACC15" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-mosaic",
+        category: "annotation",
+        name: "猪鼻网格马赛克",
+        hotspot: [16, 16],
+        desc: "圆形涂抹笔刷内嵌粉白像素格，直观提示隐私马赛克与高斯模糊区域。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <circle cx="16" cy="16" r="10.5" fill="rgba(255,158,199,0.25)" stroke="#1E1B2E" stroke-width="3"/>
+          <circle cx="16" cy="16" r="10.5" fill="none" stroke="#FFFFFF" stroke-width="1.5"/>
+          <rect x="12" y="12" width="4" height="4" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="0.9"/>
+          <rect x="16" y="16" width="4" height="4" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="0.9"/>
+          <rect x="16" y="12" width="4" height="4" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="0.9"/>
+          <rect x="12" y="16" width="4" height="4" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="0.9"/>
+        </svg>`
+      },
+      {
+        id: "possu-stamp",
+        category: "annotation",
+        name: "L-Pig 序号印章",
+        hotspot: [9, 9],
+        desc: "精简十字准星搭配右下角 Possu P 字母小猪徽章，点击即可按序生成步骤气泡。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <g stroke="#1E1B2E" stroke-width="3.2" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <g stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <circle cx="22.5" cy="22.5" r="6.5" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.5"/>
+          <path d="M20.5 25.5 V19.5 H23 C24.2 19.5 25 20.2 25 21.3 C25 22.4 24.2 23.1 23 23.1 H20.5"
+                fill="none" stroke="#1E1B2E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`
+      },
+
+      // 3. Extended Tools
+      {
+        id: "possu-eyedropper",
+        category: "extended",
+        name: "小猪吸管取色",
+        hotspot: [5, 27],
+        desc: "吸管顶部胶囊化作圆润小猪鼻球囊，配合放大镜精确拾取屏幕像素色值。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M5 27 L8 20 L18.5 9.5 L22.5 13.5 L12 24 Z" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+          <circle cx="23.5" cy="8.5" r="5" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.6"/>
+          <circle cx="22.3" cy="7.8" r="1" fill="#1E1B2E"/>
+          <circle cx="24.7" cy="9.2" r="1" fill="#1E1B2E"/>
+        </svg>`
+      },
+      {
+        id: "possu-ruler",
+        category: "extended",
+        name: "北欧木尺测距",
+        hotspot: [10, 10],
+        desc: "精准十字准星 + 粉白刻度尺角标，测量界面组件宽高与像素间距。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <g stroke="#1E1B2E" stroke-width="3.2" stroke-linecap="round">
+            <line x1="10" y1="3" x2="10" y2="17"/><line x1="3" y1="10" x2="17" y2="10"/>
+          </g>
+          <g stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+            <line x1="10" y1="3" x2="10" y2="17"/><line x1="3" y1="10" x2="17" y2="10"/>
+          </g>
+          <rect x="15" y="19" width="14" height="9" rx="2" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5"/>
+          <path d="M18.5 19 V23 M22 19 V24 M25.5 19 V23" stroke="#EC4899" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-scroll",
+        category: "extended",
+        name: "卷尾滚动长截屏",
+        hotspot: [6, 4],
+        desc: "标准指向箭头搭配粉色滚动胶囊，点击长页面即可自动向下拼接截屏。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <path d="M6 4 L6 21 L10.5 17 L13.5 23 L16 21.8 L13 15.8 L18.5 15.8 Z"
+                fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.5" stroke-linejoin="round"/>
+          <rect x="19" y="16" width="10" height="13" rx="5" fill="#FF9EC7" stroke="#1E1B2E" stroke-width="1.4"/>
+          <path d="M24 19 V25.5 M21.8 23.5 L24 25.8 L26.2 23.5" fill="none" stroke="#1E1B2E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`
+      },
+      {
+        id: "possu-record",
+        category: "extended",
+        name: "红鼻头录屏态",
+        hotspot: [9, 9],
+        desc: "准星右下角搭配北欧浆果红小猪鼻 REC 徽标，提示当前处于屏幕录制模式。",
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+          <g stroke="#1E1B2E" stroke-width="3.2" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <g stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+            <line x1="9" y1="3" x2="9" y2="15"/><line x1="3" y1="9" x2="15" y2="9"/>
+          </g>
+          <ellipse cx="22.5" cy="23" rx="6.8" ry="5" fill="#E11D48" stroke="#1E1B2E" stroke-width="1.5"/>
+          <circle cx="20.4" cy="23" r="1.2" fill="#FFFFFF"/>
+          <circle cx="24.6" cy="23" r="1.2" fill="#FFFFFF"/>
+        </svg>`
+      }
+    ];
+
+    const SECTIONS = [
+      { id: "selection", title: "一、Possu 选区与窗口捕获", count: "8 枚" },
+      { id: "annotation", title: "二、Possu 标注与绘图工具", count: "8 枚" },
+      { id: "extended", title: "三、Possu 取色、测距与录屏", count: "4 枚" }
+    ];
+
+    let currentBg = "light";
+    let activeCursor = CURSORS[0];
+    let currentHoverId = null;
+
+    const simCursor = document.getElementById("simCursor");
+    const sandboxArea = document.getElementById("sandboxArea");
+    const simMarquee = document.getElementById("simMarquee");
+    const simMarqueeSize = document.getElementById("simMarqueeSize");
+
+    function showSimCursor(cursorObj, clientX, clientY) {
+      if (!cursorObj) return;
+      if (currentHoverId !== cursorObj.id) {
+        currentHoverId = cursorObj.id;
+        simCursor.innerHTML = cursorObj.svg;
+      }
+      simCursor.style.display = "block";
+      simCursor.style.transform = `translate3d(${clientX - cursorObj.hotspot[0]}px, ${clientY - cursorObj.hotspot[1]}px, 0)`;
+    }
+
+    function hideSimCursor() {
+      currentHoverId = null;
+      simCursor.style.display = "none";
+    }
+
+    function setActiveCursor(cursorObj) {
+      activeCursor = cursorObj;
+      document.getElementById("activeCursorLabel").textContent =
+        `${cursorObj.id} · (${cursorObj.hotspot[0]}, ${cursorObj.hotspot[1]})`;
+      document.querySelectorAll(".card").forEach(el => {
+        el.classList.toggle("selected", el.dataset.id === cursorObj.id);
+      });
+    }
+
+    function renderSections() {
+      const root = document.getElementById("sectionsRoot");
+      root.innerHTML = "";
+
+      SECTIONS.forEach(sec => {
+        const items = CURSORS.filter(c => c.category === sec.id);
+        const sectionEl = document.createElement("section");
+        sectionEl.className = "section";
+        sectionEl.innerHTML = `
+          <div class="section-header">
+            <h2 class="section-title">${sec.title}</h2>
+            <span class="section-count">${sec.count}</span>
+          </div>
+          <div class="grid"></div>
+        `;
+
+        const gridEl = sectionEl.querySelector(".grid");
+        items.forEach(item => {
+          const card = document.createElement("article");
+          card.className = "card" + (item.id === activeCursor.id ? " selected" : "");
+          card.dataset.id = item.id;
+
+          const hx = item.hotspot[0] * 2;
+          const hy = item.hotspot[1] * 2;
+
+          card.innerHTML = `
+            <div class="stage" data-bg="${currentBg}">
+              <span class="stage-badge">(${item.hotspot[0]}, ${item.hotspot[1]})</span>
+              <div class="preview-box">
+                <div class="grid-overlay"></div>
+                ${item.svg}
+                <div class="hotspot-dot" style="left:${hx}px; top:${hy}px;"></div>
+              </div>
+            </div>
+            <div class="card-body">
+              <span class="card-title">${item.name}</span>
+              <span class="card-id">${item.id}</span>
+              <p class="card-desc">${item.desc}</p>
+            </div>
+          `;
+
+          const stageEl = card.querySelector(".stage");
+          stageEl.addEventListener("mousemove", e => showSimCursor(item, e.clientX, e.clientY));
+          stageEl.addEventListener("mouseenter", e => showSimCursor(item, e.clientX, e.clientY));
+          stageEl.addEventListener("mouseleave", hideSimCursor);
+          card.addEventListener("click", () => setActiveCursor(item));
+
+          gridEl.appendChild(card);
+        });
+
+        root.appendChild(sectionEl);
+      });
+    }
+
+    let isDragging = false;
+    let startX = 0;
+    let startY = 0;
+
+    sandboxArea.addEventListener("mousemove", e => {
+      showSimCursor(activeCursor, e.clientX, e.clientY);
+      if (!isDragging) return;
+      const rect = sandboxArea.getBoundingClientRect();
+      const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      const left = Math.min(startX, curX);
+      const top = Math.min(startY, curY);
+      const width = Math.round(Math.abs(curX - startX));
+      const height = Math.round(Math.abs(curY - startY));
+      simMarquee.style.left = left + "px";
+      simMarquee.style.top = top + "px";
+      simMarquee.style.width = width + "px";
+      simMarquee.style.height = height + "px";
+      simMarqueeSize.textContent = `${width} × ${height}`;
+    });
+
+    sandboxArea.addEventListener("mouseenter", e => showSimCursor(activeCursor, e.clientX, e.clientY));
+    sandboxArea.addEventListener("mouseleave", () => {
+      hideSimCursor();
+      isDragging = false;
+    });
+
+    sandboxArea.addEventListener("mousedown", e => {
+      const rect = sandboxArea.getBoundingClientRect();
+      startX = e.clientX - rect.left;
+      startY = e.clientY - rect.top;
+      isDragging = true;
+      simMarquee.style.display = "block";
+      simMarquee.style.left = startX + "px";
+      simMarquee.style.top = startY + "px";
+      simMarquee.style.width = "0px";
+      simMarquee.style.height = "0px";
+      simMarqueeSize.textContent = "0 × 0";
+    });
+
+    window.addEventListener("mouseup", () => {
+      isDragging = false;
+    });
+
+    document.getElementById("bgSwitcher").addEventListener("click", e => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      currentBg = btn.dataset.bg;
+      document.querySelectorAll("#bgSwitcher .seg-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll(".stage").forEach(s => s.setAttribute("data-bg", currentBg));
+      sandboxArea.setAttribute("data-bg", currentBg);
+    });
+
+    document.getElementById("hotspotToggle").addEventListener("click", e => {
+      e.currentTarget.classList.toggle("active");
+      document.body.classList.toggle("show-hotspot");
+    });
+
+    renderSections();
+    setActiveCursor(CURSORS[0]);
+  </script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+[package]
+name = "possu-platform"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+possu-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+possu-platform-windows.workspace = true
+
+[features]
+visual-test = ["possu-platform-windows/visual-test"]
+capture = ["possu-platform-windows/capture"]

@@ -1,0 +1,7 @@
+{"events":[
+ {"type":"frames","count":24},
+ {"type":"tap","key":"result-1"},{"type":"check-target","index":1},{"type":"check-open","index":null},
+ {"type":"tap","key":"result-2"},{"type":"check-target","index":2},{"type":"check-open","index":null},
+ {"type":"frames","count":28},
+ {"type":"tap","key":"result-2"},{"type":"check-open","index":2}
+]}

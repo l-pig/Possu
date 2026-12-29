@@ -1,0 +1,6 @@
+{"events":[
+ {"type":"frames","count":24},
+ {"type":"tap","key":"result-1"},{"type":"check-target","index":1},{"type":"check-open","index":1},
+ {"type":"tap","key":"result-0"},{"type":"check-target","index":0},{"type":"check-open","index":0},
+ {"type":"key","name":"Down"},{"type":"key","name":"Enter"},{"type":"check-open","index":1}
+]}

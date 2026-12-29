@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Possu 玉米金荧光笔压感笔触演示</title>
+  <style>
+    :root {
+      --bg: #fdf8fa;
+      --surface: #ffffff;
+      --surface-soft: #fff5f8;
+      --border: #f3dce5;
+      --ink: #1e1b2e;
+      --muted: #6b5e6c;
+      --pink: #ff9ec7;
+      --pink-strong: #ec4899;
+      --gold: #facc15;
+      --gold-deep: #ca8a04;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: transparent;
+      color: var(--ink);
+      line-height: 1.45;
+      user-select: none;
+    }
+
+    .demo-shell {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 12px 32px -12px rgba(30, 27, 46, 0.08);
+    }
+
+    /* Header */
+    .demo-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 20px;
+      background: linear-gradient(180deg, #fffdf2 0%, #ffffff 100%);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .marker-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: #fef9c3;
+      border: 1px solid #fde047;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .title-group h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tag-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #fef9c3;
+      color: #a16207;
+      border: 1px solid #fde047;
+    }
+
+    .title-group p {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn:hover {
+      background: #fefce8;
+      border-color: #eab308;
+    }
+
+    .btn-primary {
+      background: var(--ink);
+      color: #ffffff;
+      border-color: var(--ink);
+    }
+
+    .btn-primary:hover {
+      background: #2f2a45;
+      border-color: #2f2a45;
+    }
+
+    /* Toolbar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 20px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tool-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .tool-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .swatches {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 2px solid #ffffff;
+      box-shadow: 0 0 0 1px rgba(30, 27, 46, 0.18);
+      cursor: pointer;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .swatch:hover {
+      transform: scale(1.1);
+    }
+
+    .swatch.active {
+      box-shadow: 0 0 0 2px var(--ink);
+      transform: scale(1.12);
+    }
+
+    .seg-group {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .seg-btn.active {
+      background: #fef9c3;
+      color: #854d0e;
+    }
+
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    input[type="range"] {
+      width: 96px;
+      accent-color: #eab308;
+      cursor: pointer;
+    }
+
+    .mono-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink);
+      min-width: 34px;
+    }
+
+    /* Canvas Stage with underlying sample screenshot UI */
+    .canvas-stage {
+      position: relative;
+      height: 360px;
+      background: #f8f5f7;
+      overflow: hidden;
+      cursor: none;
+      touch-action: none;
+    }
+
+    .sample-backdrop {
+      position: absolute;
+      inset: 0;
+      padding: 52px 32px 24px;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 20px;
+      pointer-events: none;
+    }
+
+    .mock-card {
+      background: #ffffff;
+      border: 1px solid #eadbe2;
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 4px 14px rgba(30, 27, 46, 0.04);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .mock-eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      color: #db2777;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .mock-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: #1e1b2e;
+    }
+
+    .mock-body {
+      font-size: 13px;
+      color: #3f384a;
+      line-height: 1.75;
+    }
+
+    .mock-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.7;
+      color: #1e1b2e;
+      background: #faf7f9;
+      border: 1px solid #efe4ea;
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .mock-kv {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      padding: 6px 0;
+      border-bottom: 1px dashed #efe4ea;
+      color: #3f384a;
+    }
+
+    .mock-kv:last-child {
+      border-bottom: none;
+    }
+
+    canvas#highlightCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      mix-blend-mode: multiply;
+    }
+
+    .stage-hint {
+      position: absolute;
+      left: 16px;
+      top: 12px;
+      pointer-events: none;
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(6px);
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      z-index: 2;
+    }
+
+    .hint-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #eab308;
+    }
+
+    /* Custom floating highlighter cursor (hotspot 5, 27) */
+    #markerCursor {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 32px;
+      height: 32px;
+      pointer-events: none;
+      z-index: 9999;
+      display: none;
+      will-change: transform;
+      filter: drop-shadow(0 2px 3px rgba(30, 27, 46, 0.22));
+    }
+
+    /* Telemetry footer */
+    .telemetry {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr 1.35fr;
+      gap: 12px;
+      padding: 12px 20px;
+      background: var(--surface-soft);
+      border-top: 1px solid var(--border);
+      align-items: center;
+    }
+
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .metric-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .pressure-bar-track {
+      flex: 1;
+      height: 8px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .pressure-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #fde047 0%, #eab308 75%, #ca8a04 100%);
+      border-radius: 999px;
+      transition: width 0.05s linear;
+    }
+
+    .spark-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    canvas#pressureSpark {
+      width: 150px;
+      height: 26px;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-shell">
+    <header class="demo-header">
+      <div class="brand-row">
+        <div class="marker-badge" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 32 32">
+            <rect x="4" y="24.5" width="16" height="4.5" rx="2" fill="rgba(250, 204, 21, 0.55)" stroke="#CA8A04" stroke-width="1"/>
+            <path d="M5 27 L6.5 22 L10.5 26 L7.5 27.5 Z" fill="#FACC15" stroke="#1E1B2E" stroke-width="1.4" stroke-linejoin="round"/>
+            <path d="M7.5 21 L18.5 7.5 L25.5 14.5 L12 25.5 Z" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M18.5 7.5 L22.5 3.5 L29.5 10.5 L25.5 14.5 Z" fill="#FACC15" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="title-group">
+          <h1>
+            Possu 玉米金荧光笔压感笔触演示
+            <span class="tag-pill">possu-highlighter · (5, 27)</span>
+          </h1>
+          <p>斜切平头笔锋 + 正片叠底半透高亮：轻压浅扫、重压加浓，重复涂抹自动叠色加深，绝不遮挡底层文字。</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="btn" id="replayBtn" type="button">重播划重点示例</button>
+        <button class="btn btn-primary" id="clearBtn" type="button">清空涂抹</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="tool-group">
+        <span class="tool-label">荧光色</span>
+        <div class="swatches" id="hlSwatches">
+          <button class="swatch active" data-color="#FACC15" data-edge="#CA8A04" style="background:#FACC15" title="玉米金"></button>
+          <button class="swatch" data-color="#FF9EC7" data-edge="#DB2777" style="background:#FF9EC7" title="小猪粉"></button>
+          <button class="swatch" data-color="#4ADE80" data-edge="#16A34A" style="background:#4ADE80" title="苔原绿"></button>
+          <button class="swatch" data-color="#38BDF8" data-edge="#0284C7" style="background:#38BDF8" title="冰湖蓝"></button>
+        </div>
+      </div>
+
+      <div class="tool-group">
+        <span class="tool-label">平头宽度</span>
+        <div class="seg-group" id="chiselPresets">
+          <button class="seg-btn" data-min="12" data-max="20" type="button">窄条</button>
+          <button class="seg-btn active" data-min="16" data-max="28" type="button">标准平头</button>
+          <button class="seg-btn" data-min="22" data-max="38" type="button">宽幅色带</button>
+        </div>
+      </div>
+
+      <div class="tool-group">
+        <span class="tool-label">压感浓淡</span>
+        <div class="slider-wrap">
+          <input id="flexSlider" type="range" min="0.4" max="1.6" step="0.1" value="1.0" />
+          <span class="mono-val" id="flexVal">1.0×</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="canvas-stage" id="canvasStage">
+      <div class="stage-hint">
+        <span class="hint-dot"></span>
+        <span>在下方文字或代码上涂抹高亮 · 按住 <strong>Shift</strong> 自动水平拉直成直线</span>
+      </div>
+
+      <!-- Sample screenshot UI underneath to showcase translucent multiply highlighting -->
+      <div class="sample-backdrop" aria-hidden="true">
+        <div class="mock-card">
+          <span class="mock-eyebrow">Possu v2.4 · 截图标注引擎</span>
+          <div class="mock-title">斜切荧光笔与压感叠色规范</div>
+          <p class="mock-body">
+            1. 荧光笔采用 <strong>正片叠底（Multiply）</strong> 混合模式，确保高饱和高亮色带不遮挡深色正文与细小像素。<br />
+            2. 轻压或快速扫过呈现通透浅底；重压或放慢速度时，墨水浓度与平头覆盖宽度同步提升。<br />
+            3. 单笔连续涂抹保持均匀透光率，二次往返叠涂则自然加深，用于区分主次重点。
+          </p>
+        </div>
+
+        <div class="mock-card">
+          <span class="mock-eyebrow">L-Pig 开发者配置快照</span>
+          <div class="mock-code">
+            tool: "possu-highlighter"<br />
+            blendMode: "multiply"<br />
+            chiselAngle: -22deg<br />
+            hotspot: [5, 27]
+          </div>
+          <div class="mock-kv"><span>推荐透光区间</span><strong>24% – 52%</strong></div>
+          <div class="mock-kv"><span>水平直线吸附</span><strong>Hold Shift</strong></div>
+        </div>
+      </div>
+
+      <canvas id="highlightCanvas"></canvas>
+    </div>
+
+    <footer class="telemetry">
+      <div class="metric-card">
+        <span class="metric-label">输入压力</span>
+        <div class="pressure-bar-track">
+          <div class="pressure-bar-fill" id="pressureFill"></div>
+        </div>
+        <span class="metric-value" id="pressureText">0%</span>
+      </div>
+
+      <div class="metric-card">
+        <span class="metric-label">带宽 / 浓度</span>
+        <span class="metric-value" id="widthText">18 px · 34%</span>
+      </div>
+
+      <div class="spark-wrap">
+        <span class="metric-label" id="sourceLabel">鼠标速度模拟</span>
+        <canvas id="pressureSpark" width="150" height="26"></canvas>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Custom Floating Highlighter Cursor (hotspot 5, 27) -->
+  <div id="markerCursor" aria-hidden="true">
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+      <rect id="cursorBand" x="4" y="24.5" width="16" height="4.5" rx="2" fill="rgba(250, 204, 21, 0.55)" stroke="#CA8A04" stroke-width="1"/>
+      <path id="cursorTip" d="M5 27 L6.5 22 L10.5 26 L7.5 27.5 Z" fill="#FACC15" stroke="#1E1B2E" stroke-width="1.4" stroke-linejoin="round"/>
+      <path d="M7.5 21 L18.5 7.5 L25.5 14.5 L12 25.5 Z" fill="#FFFFFF" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+      <path id="cursorCap" d="M18.5 7.5 L22.5 3.5 L29.5 10.5 L25.5 14.5 Z" fill="#FACC15" stroke="#1E1B2E" stroke-width="1.6" stroke-linejoin="round"/>
+    </svg>
+  </div>
+
+  <script>
+    const stage = document.getElementById("canvasStage");
+    const canvas = document.getElementById("highlightCanvas");
+    const ctx = canvas.getContext("2d");
+
+    // Offscreen layers so a single stroke stays uniform while separate strokes multiply-stack
+    const baseCanvas = document.createElement("canvas");
+    const baseCtx = baseCanvas.getContext("2d");
+    const strokeCanvas = document.createElement("canvas");
+    const strokeCtx = strokeCanvas.getContext("2d");
+
+    const markerCursor = document.getElementById("markerCursor");
+    const cursorBand = document.getElementById("cursorBand");
+    const cursorTip = document.getElementById("cursorTip");
+    const cursorCap = document.getElementById("cursorCap");
+
+    const pressureFill = document.getElementById("pressureFill");
+    const pressureText = document.getElementById("pressureText");
+    const widthText = document.getElementById("widthText");
+    const sourceLabel = document.getElementById("sourceLabel");
+    const sparkCanvas = document.getElementById("pressureSpark");
+    const sparkCtx = sparkCanvas.getContext("2d");
+
+    let hlColor = "#FACC15";
+    let hlEdge = "#CA8A04";
+    let minWidth = 16;
+    let maxWidth = 28;
+    let flexMultiplier = 1.0;
+
+    let isDrawing = false;
+    let shiftDown = false;
+    let lockY = null;
+    let lastPt = null;
+    let lastPressure = 0.45;
+    let strokeMaxAlpha = 0.36;
+    let sparkHistory = new Array(38).fill(0.2);
+
+    const CHISEL_ANGLE = -22 * (Math.PI / 180);
+
+    function resizeCanvas() {
+      const rect = stage.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      [canvas, baseCanvas, strokeCanvas].forEach(c => {
+        c.width = Math.round(rect.width * dpr);
+        c.height = Math.round(rect.height * dpr);
+      });
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      strokeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      compositeDisplay();
+    }
+
+    function compositeDisplay() {
+      const rect = stage.getBoundingClientRect();
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      ctx.drawImage(baseCanvas, 0, 0, rect.width, rect.height);
+      if (isDrawing) {
+        ctx.save();
+        ctx.globalAlpha = strokeMaxAlpha;
+        ctx.drawImage(strokeCanvas, 0, 0, rect.width, rect.height);
+        ctx.restore();
+      }
+    }
+
+    function updateTelemetry(pressure, width, alpha, pointerType) {
+      const pct = Math.round(pressure * 100);
+      pressureFill.style.width = pct + "%";
+      pressureText.textContent = pct + "%";
+      widthText.textContent = `${Math.round(width)} px · ${Math.round(alpha * 100)}%`;
+      sourceLabel.textContent = pointerType === "pen" ? "数位笔真实压感" : "鼠标速度模拟";
+
+      cursorBand.setAttribute("height", (3.8 + pressure * 2.4).toFixed(1));
+      sparkHistory.push(pressure);
+      if (sparkHistory.length > 38) sparkHistory.shift();
+      drawSpark();
+    }
+
+    function drawSpark() {
+      const w = sparkCanvas.width;
+      const h = sparkCanvas.height;
+      sparkCtx.clearRect(0, 0, w, h);
+      sparkCtx.beginPath();
+      sparkHistory.forEach((val, idx) => {
+        const x = (idx / (sparkHistory.length - 1)) * w;
+        const y = h - 3 - val * (h - 6);
+        if (idx === 0) sparkCtx.moveTo(x, y);
+        else sparkCtx.lineTo(x, y);
+      });
+      sparkCtx.strokeStyle = "#CA8A04";
+      sparkCtx.lineWidth = 1.8;
+      sparkCtx.lineJoin = "round";
+      sparkCtx.lineCap = "round";
+      sparkCtx.stroke();
+    }
+
+    function computePressure(e, prevPt, now) {
+      if (e.pointerType === "pen" && typeof e.pressure === "number" && e.pressure > 0) {
+        return Math.max(0.08, Math.min(1, e.pressure * flexMultiplier));
+      }
+      if (!prevPt) return 0.48;
+      const dt = Math.max(1, now - prevPt.t);
+      const dist = Math.hypot(e.offsetX - prevPt.x, e.offsetY - prevPt.y);
+      const velocity = dist / dt;
+      const raw = Math.max(0.12, Math.min(1, (1.0 - Math.min(velocity / 2.4, 0.85)) * flexMultiplier));
+      return lastPressure * 0.72 + raw * 0.28;
+    }
+
+    function pressureToWidth(p) {
+      return minWidth + (maxWidth - minWidth) * p;
+    }
+
+    function pressureToAlpha(p) {
+      return Math.min(0.62, 0.22 + 0.34 * p);
+    }
+
+    function stampChisel(targetCtx, x, y, width, color) {
+      const thickness = Math.max(5, width * 0.28);
+      targetCtx.save();
+      targetCtx.translate(x, y);
+      targetCtx.rotate(CHISEL_ANGLE);
+      targetCtx.fillStyle = color;
+      targetCtx.beginPath();
+      targetCtx.roundRect(-thickness / 2, -width / 2, thickness, width, 2);
+      targetCtx.fill();
+      targetCtx.restore();
+    }
+
+    function drawChiselSegment(targetCtx, p0, p1, color) {
+      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const steps = Math.max(1, Math.ceil(dist / 2));
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = p0.x + (p1.x - p0.x) * t;
+        const y = p0.y + (p1.y - p0.y) * t;
+        const w = p0.w + (p1.w - p0.w) * t;
+        stampChisel(targetCtx, x, y, w, color);
+      }
+    }
+
+    stage.addEventListener("pointerenter", e => {
+      markerCursor.style.display = "block";
+      markerCursor.style.transform = `translate3d(${e.clientX - 5}px, ${e.clientY - 27}px, 0)`;
+    });
+
+    stage.addEventListener("pointerleave", () => {
+      markerCursor.style.display = "none";
+      commitStroke();
+    });
+
+    stage.addEventListener("pointerdown", e => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      stage.setPointerCapture(e.pointerId);
+      isDrawing = true;
+      const rect = stage.getBoundingClientRect();
+      strokeCtx.clearRect(0, 0, rect.width, rect.height);
+
+      const now = performance.now();
+      const p = computePressure(e, null, now);
+      lastPressure = p;
+      const w = pressureToWidth(p);
+      strokeMaxAlpha = pressureToAlpha(p);
+      lockY = e.offsetY;
+
+      lastPt = { x: e.offsetX, y: e.offsetY, t: now, w };
+      stampChisel(strokeCtx, lastPt.x, lastPt.y, w, hlColor);
+      compositeDisplay();
+      updateTelemetry(p, w, strokeMaxAlpha, e.pointerType);
+    });
+
+    stage.addEventListener("pointermove", e => {
+      markerCursor.style.display = "block";
+      markerCursor.style.transform = `translate3d(${e.clientX - 5}px, ${e.clientY - 27}px, 0)`;
+
+      if (!isDrawing || !lastPt) return;
+      const now = performance.now();
+      const y = shiftDown && lockY !== null ? lockY : e.offsetY;
+      const p = computePressure(e, lastPt, now);
+      lastPressure = p;
+      const w = pressureToWidth(p);
+      const alpha = pressureToAlpha(p);
+      strokeMaxAlpha = strokeMaxAlpha * 0.75 + alpha * 0.25;
+
+      const curPt = { x: e.offsetX, y, t: now, w };
+      drawChiselSegment(strokeCtx, lastPt, curPt, hlColor);
+      lastPt = curPt;
+      compositeDisplay();
+      updateTelemetry(p, w, strokeMaxAlpha, e.pointerType);
+    });
+
+    function commitStroke() {
+      if (!isDrawing) return;
+      const rect = stage.getBoundingClientRect();
+      baseCtx.save();
+      baseCtx.globalAlpha = strokeMaxAlpha;
+      baseCtx.drawImage(strokeCanvas, 0, 0, rect.width, rect.height);
+      baseCtx.restore();
+
+      isDrawing = false;
+      lastPt = null;
+      lockY = null;
+      compositeDisplay();
+    }
+
+    stage.addEventListener("pointerup", commitStroke);
+    stage.addEventListener("pointercancel", commitStroke);
+
+    window.addEventListener("keydown", e => { if (e.key === "Shift") shiftDown = true; });
+    window.addEventListener("keyup", e => { if (e.key === "Shift") shiftDown = false; });
+
+    // Controls
+    document.getElementById("hlSwatches").addEventListener("click", e => {
+      const btn = e.target.closest(".swatch");
+      if (!btn) return;
+      hlColor = btn.dataset.color;
+      hlEdge = btn.dataset.edge;
+      document.querySelectorAll("#hlSwatches .swatch").forEach(s => s.classList.remove("active"));
+      btn.classList.add("active");
+
+      cursorTip.setAttribute("fill", hlColor);
+      cursorCap.setAttribute("fill", hlColor);
+      cursorBand.setAttribute("fill", hlColor + "8C");
+      cursorBand.setAttribute("stroke", hlEdge);
+    });
+
+    document.getElementById("chiselPresets").addEventListener("click", e => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      minWidth = parseFloat(btn.dataset.min);
+      maxWidth = parseFloat(btn.dataset.max);
+      document.querySelectorAll("#chiselPresets .seg-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+    });
+
+    const flexSlider = document.getElementById("flexSlider");
+    const flexVal = document.getElementById("flexVal");
+    flexSlider.addEventListener("input", () => {
+      flexMultiplier = parseFloat(flexSlider.value);
+      flexVal.textContent = flexMultiplier.toFixed(1) + "×";
+    });
+
+    document.getElementById("clearBtn").addEventListener("click", () => {
+      const rect = stage.getBoundingClientRect();
+      baseCtx.clearRect(0, 0, rect.width, rect.height);
+      strokeCtx.clearRect(0, 0, rect.width, rect.height);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+    });
+
+    // Replay sample highlights over the underlying text & code cards
+    let replayTimer = null;
+    function playSampleHighlights() {
+      if (replayTimer) clearTimeout(replayTimer);
+      const rect = stage.getBoundingClientRect();
+      baseCtx.clearRect(0, 0, rect.width, rect.height);
+      strokeCtx.clearRect(0, 0, rect.width, rect.height);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+
+      const w = rect.width;
+      const passes = [
+        // Highlight "正片叠底（Multiply）"
+        { x0: w * 0.145, y0: 158, x1: w * 0.34, y1: 158, color: "#FACC15", alpha: 0.44, p: 0.65 },
+        // Highlight "轻压或快速扫过"
+        { x0: w * 0.075, y0: 205, x1: w * 0.255, y1: 205, color: "#FF9EC7", alpha: 0.38, p: 0.45 },
+        // Highlight `blendMode: "multiply"` in code card
+        { x0: w * 0.585, y0: 154, x1: w * 0.785, y1: 154, color: "#FACC15", alpha: 0.48, p: 0.78 }
+      ];
+
+      let passIdx = 0;
+      let t = 0;
+      let prev = null;
+
+      function step() {
+        if (passIdx >= passes.length) {
+          updateTelemetry(0.25, pressureToWidth(0.25), 0.30, "mouse");
+          return;
+        }
+        const pass = passes[passIdx];
+        if (t === 0) {
+          strokeCtx.clearRect(0, 0, rect.width, rect.height);
+          prev = null;
+        }
+        const progress = Math.min(1, t / 28);
+        const curX = pass.x0 + (pass.x1 - pass.x0) * progress;
+        const curY = pass.y0 + Math.sin(progress * Math.PI) * 1.5;
+        const curP = pass.p * (0.85 + 0.15 * Math.sin(progress * Math.PI));
+        const curW = pressureToWidth(curP);
+        const curPt = { x: curX, y: curY, w: curW };
+
+        if (prev) drawChiselSegment(strokeCtx, prev, curPt, pass.color);
+        else stampChisel(strokeCtx, curX, curY, curW, pass.color);
+
+        prev = curPt;
+        isDrawing = true;
+        strokeMaxAlpha = pass.alpha;
+        compositeDisplay();
+        updateTelemetry(curP, curW, pass.alpha, "mouse");
+
+        t++;
+        if (t > 28) {
+          baseCtx.save();
+          baseCtx.globalAlpha = pass.alpha;
+          baseCtx.drawImage(strokeCanvas, 0, 0, rect.width, rect.height);
+          baseCtx.restore();
+          isDrawing = false;
+          compositeDisplay();
+          passIdx++;
+          t = 0;
+          replayTimer = setTimeout(step, 140);
+        } else {
+          replayTimer = setTimeout(step, 12);
+        }
+      }
+      step();
+    }
+
+    document.getElementById("replayBtn").addEventListener("click", playSampleHighlights);
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+    drawSpark();
+    playSampleHighlights();
+  </script>
+</body>
+</html>

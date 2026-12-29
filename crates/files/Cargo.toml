@@ -1,0 +1,8 @@
+[package]
+name = "possu-files"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+possu-platform.workspace = true

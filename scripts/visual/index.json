@@ -1,0 +1,1 @@
+{"events":[{"t":0.1,"type":"tap","key":"rule"},{"t":0.2,"type":"type","text":"*.tmp","every":0.03}]}

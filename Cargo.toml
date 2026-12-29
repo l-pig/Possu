@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = [".", "crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+possu-core = { path = "crates/core" }
+possu-platform = { path = "crates/platform" }
+possu-platform-windows = { path = "crates/platform-windows" }
+
+possu-capture = { path = "crates/capture" }
+possu-files = { path = "crates/files" }
+possu-preview = { path = "crates/preview" }
+possu-search = { path = "crates/search" }
+
+[package]
+name = "possu"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+possu-platform = { workspace = true, features = ["capture"] }
+possu-ui = { path = "crates/ui" }
+
+[features]
+visual-test = ["possu-ui/visual-test"]
+
+[[example]]
+name = "possu-visual"
+path = "src/visual.rs"
+required-features = ["visual-test"]

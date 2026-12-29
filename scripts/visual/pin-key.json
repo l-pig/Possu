@@ -1,0 +1,11 @@
+{"events":[
+  {"type":"tap","key":"binding-8"},
+  {"type":"check-recording","index":8},
+  {"type":"key","name":"Escape"},
+  {"type":"check-recording","index":null},
+  {"type":"tap","key":"binding-8"},
+  {"type":"key","name":"F5"},
+  {"type":"check-recording","index":8},
+  {"type":"key","name":"F9"},
+  {"type":"check-recording","index":null}
+]}

@@ -1,0 +1,1 @@
+T8 使用 V3 索引管理稿 280830630f984a70ab3ccc9c1efddc69。Stitch HTML 中 aside 使用 w-64、shrink-0、bg-surface-container-low、border-r，导航 px-3 space-y-1。原生客户区 1024×760、左栏 234、标题 22 和颜色沿用 DESIGN.md 与 src/desktop/settings.rs。原始画布尺寸和 SHA256 见 state.md 与 reference/v3/SHA256SUMS。原稿 DPI 未知。资源统计复用原生已有字段与布局规则，无独立稿。

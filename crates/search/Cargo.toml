@@ -1,0 +1,17 @@
+[package]
+name = "possu-search"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+possu-files.workspace = true
+regex = "1"
+
+[features]
+visual-test = []
+diagnostics = []
+
+[target.'cfg(windows)'.dependencies]
+possu-platform.workspace = true
+crc32fast = "1.5"

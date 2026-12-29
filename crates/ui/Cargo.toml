@@ -1,0 +1,25 @@
+[package]
+name = "possu-ui"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+possu-core.workspace = true
+possu-platform.workspace = true
+possu-files.workspace = true
+possu-preview.workspace = true
+possu-search.workspace = true
+cpui = { git = "https://github.com/DEEIX-AI/cpui", rev = "085c73cd73b2fc809c2d3d260d0ca3159987bd60" }
+cpui-desktop = { git = "https://github.com/DEEIX-AI/cpui", rev = "085c73cd73b2fc809c2d3d260d0ca3159987bd60" }
+zeno = "0.3.3"
+notify = { version = "8", default-features = false }
+png = { version="0.18", optional=true }
+serde_json = {version="1", optional=true}
+
+[target.'cfg(windows)'.dev-dependencies]
+possu-search = { workspace = true, features = ["diagnostics"] }
+
+[features]
+visual-test = ["possu-platform/visual-test","possu-search/visual-test", "dep:png","dep:serde_json"]
+
