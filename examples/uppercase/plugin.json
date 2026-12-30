@@ -1,0 +1,5 @@
+{
+  "id":"org.example.text","version":"1.0.0","api":1,
+  "kind":"declarative","permissions":[],
+  "commands":[{"id":"org.example.text.upper","title":"转为大写","aliases":["upper"],"entries":["search"],"action":"text.uppercase"}]
+}

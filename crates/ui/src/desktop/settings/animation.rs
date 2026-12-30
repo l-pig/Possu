@@ -123,7 +123,13 @@ impl State {
                 }
             }
             Some(0) => {
-                for target in [s.login, s.tray.is_some(), p.hide_blur, p.keep_query] {
+                for target in [
+                    s.login,
+                    s.tray.is_some(),
+                    p.hide_blur,
+                    p.keep_query,
+                    p.learning != learning::Mode::Off,
+                ] {
                     toggle(target)
                 }
             }

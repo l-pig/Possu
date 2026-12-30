@@ -2,6 +2,10 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        println!("cargo::error=Possu 仅支持 Windows，请使用 Windows 目标构建。");
+        return;
+    }
+    if !cfg!(feature = "desktop-core") {
         return;
     }
     println!("cargo:rerun-if-changed=assets/possu.rc");

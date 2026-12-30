@@ -1,18 +1,10 @@
 use std::time::Instant;
 #[derive(Clone, Copy)]
-pub struct Memory {
-    pub private_ws: Option<u64>,
-    pub total_ws: u64,
-    pub peak_ws: u64,
-    pub commit: u64,
-}
-#[derive(Clone, Copy)]
 pub struct Counters {
     pub at: Instant,
     pub ticks: Option<u64>,
     pub uptime: Option<u64>,
     pub io: Option<(u64, u64)>,
-    pub memory: Option<Memory>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -55,7 +47,6 @@ mod tests {
             ticks: Some(0),
             uptime: None,
             io: Some((1024, 512)),
-            memory: None,
         };
         let after = Counters {
             at: before.at + std::time::Duration::from_secs(2),

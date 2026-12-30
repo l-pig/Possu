@@ -5,7 +5,7 @@ use std::ops::{Index, Range};
 
 pub(crate) enum Storage {
     Heap(Vec<u8>),
-    #[cfg(windows)]
+    #[cfg(feature = "native-index")]
     File(mapped::FileData),
 }
 impl Default for Storage {
@@ -17,22 +17,22 @@ impl Storage {
     pub fn len(&self) -> usize {
         match self {
             Self::Heap(v) => v.len(),
-            #[cfg(windows)]
+            #[cfg(feature = "native-index")]
             Self::File(f) => f.len,
         }
     }
     pub fn edit(&mut self) -> &mut Vec<u8> {
-        #[cfg(windows)]
+        #[cfg(feature = "native-index")]
         if let Self::File(f) = self {
             *self = Self::Heap(f.copy());
         }
         match self {
             Self::Heap(v) => v,
-            #[cfg(windows)]
+            #[cfg(feature = "native-index")]
             Self::File(_) => unreachable!(),
         }
     }
-    #[cfg(windows)]
+    #[cfg(feature = "native-index")]
     pub fn seal(&mut self, ends: impl Iterator<Item = usize>) {
         if let Self::Heap(v) = self
             && (256 * 1024..=u32::MAX as usize).contains(&v.len())
@@ -50,13 +50,13 @@ impl Index<Range<usize>> for Storage {
         }
         match self {
             Self::Heap(v) => &v[range],
-            #[cfg(windows)]
+            #[cfg(feature = "native-index")]
             Self::File(f) => f.read(range),
         }
     }
 }
 
-#[cfg(windows)]
+#[cfg(feature = "native-index")]
 pub(super) mod mapped {
     use possu_platform::mapping::{IndexFile, View};
     use std::{
@@ -172,7 +172,7 @@ pub(super) mod mapped {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, feature = "native-index"))]
 #[test]
 fn mapped_ranges_survive_eviction_and_edit() {
     const M: usize = 1024 * 1024;

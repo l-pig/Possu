@@ -1,0 +1,11 @@
+{"events":[
+ {"type":"key","name":"Ctrl-1"},
+ {"type":"key","name":"Ctrl-C"},
+ {"type":"check-path-copy","path":"Apps/Possu.exe"},
+ {"type":"key","name":"Ctrl-2"},
+ {"type":"key","name":"Ctrl-C"},
+ {"type":"check-path-copy","path":"Recent/Possu-ABC.html.lnk"},
+ {"type":"key","name":"Ctrl-3"},
+ {"type":"key","name":"Ctrl-C"},
+ {"type":"check-path-copy","path":"Recent/Possu.lnk"}
+]}

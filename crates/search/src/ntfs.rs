@@ -8,7 +8,6 @@ use possu_platform::ntfs::*;
 use std::{
     ffi::{OsStr, OsString},
     io,
-    os::windows::{ffi::OsStringExt, fs::MetadataExt},
 };
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
@@ -22,9 +21,6 @@ struct Node {
 impl Node {
     fn directory(&self) -> bool {
         self.attrs & FILE_ATTRIBUTE_DIRECTORY != 0
-    }
-    fn reparse(&self) -> bool {
-        self.attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
 }
 fn decode(data: &[u8], visit: impl FnMut(u64, Node, u32)) -> io::Result<u64> {
@@ -74,7 +70,7 @@ fn decode_records(
                 Node {
                     id: id(8),
                     attrs: dword(52),
-                    name: OsString::from_wide(name),
+                    name: name_from_units(name),
                 },
                 dword(40),
             );
@@ -438,11 +434,11 @@ impl Catalog {
                 continue;
             }
             let folder_item = node.directory();
-            let redirect = node.reparse();
+            let attrs = possu_files::Attributes::from_bits(node.attrs);
             if !self.rules.is_empty() && excluded(&dir.join(name), folder_item, &self.rules) {
                 continue;
             }
-            if folder_item && !redirect {
+            if folder_item && !attrs.redirected {
                 let path = dir.join(name);
                 let priority = self.priority.contains(&path) || home;
 
@@ -452,22 +448,15 @@ impl Catalog {
                     queue.push_back((node.id, path));
                 }
             }
-            let kind = classify(name, folder_item);
+            let kind = folder.shortcut_kind(name, classify(name, folder_item), attrs);
             let mut record = Record::new(node.name, kind);
-            record.hidden = node.attrs & 6 != 0;
-            record.descend = folder_item && !redirect;
+            record.hidden = attrs.hidden;
+            record.descend = folder_item && !attrs.redirected;
             // USN records don't contain file sizes or last-write timestamps.
             // Fetch them for home ranking and visible search hits only.
             if home && let Ok(meta) = fs::symlink_metadata(dir.join(&record.file)) {
-                record.modified = meta.last_write_time();
+                record.modified = possu_platform::metadata::modified(&meta);
                 record.bytes = meta.len();
-            }
-            if kind == Kind::App
-                && !redirect
-                && record.key.ends_with(".lnk")
-                && let Some(path) = possu_files::links::target(&dir.join(&record.file))
-            {
-                folder.add_link((folder.records.len(), path));
             }
             folder.records.push(record);
         }
@@ -620,7 +609,6 @@ mod tests {
     #[test]
     #[ignore = "requires read access to local NTFS volumes and active journals"]
     fn live_volumes() {
-        let _com = possu_files::links::Apartment::init();
         let temp = std::env::temp_dir();
         let root = temp.ancestors().last().unwrap();
         if let Some(drives) = std::env::var_os("POSSU_TEST_DRIVES") {

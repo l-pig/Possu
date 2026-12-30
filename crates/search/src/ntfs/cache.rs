@@ -1,14 +1,21 @@
 //! Per-volume snapshots. A checkpoint always pairs the directory tree with
 //! the exact next USN, never the current end of the system journal.
 use super::*;
-use std::os::windows::ffi::OsStrExt;
 use std::{
     ffi::OsStr,
     io::{Read, Write},
     time::{Duration, Instant},
 };
 
-const MAGIC: &[u8; 8] = b"POSSUID1";
+// A directory walk and an MFT enumeration may see different files.
+// Version 03 rebuilds extension-only shortcut classifications once.
+fn magic(unprivileged: bool) -> &'static [u8; 8] {
+    if unprivileged {
+        b"POSSUD03"
+    } else {
+        b"POSSUM03"
+    }
+}
 const MAX: usize = 512 * 1024 * 1024;
 const PERIOD: Duration = Duration::from_secs(15 * 60);
 const FOLDER: u8 = 1;
@@ -16,16 +23,34 @@ const HIDDEN: u8 = 2;
 const CHILD: u8 = 4;
 const META: u8 = 8;
 const LINK: u8 = 16;
+const FILE: u8 = 32;
+
+// The same .lnk suffix may represent any of the three groups. Store its
+// indexed kind in the existing flags byte, independently of child traversal.
+fn kind_flags(kind: Kind) -> u8 {
+    match kind {
+        Kind::App => 0,
+        Kind::Folder => FOLDER,
+        Kind::File => FILE,
+    }
+}
+
+fn cached_kind(flags: u8) -> io::Result<Kind> {
+    match flags & (FOLDER | FILE) {
+        0 => Ok(Kind::App),
+        FOLDER => Ok(Kind::Folder),
+        FILE => Ok(Kind::File),
+        _ => Err(invalid()),
+    }
+}
 
 pub fn location() -> Option<PathBuf> {
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    local
-        .is_absolute()
-        .then(|| local.join("Possu").join("Index"))
+    possu_platform::paths::index_cache()
 }
-fn cache_file(base: &Path, root: &Path) -> PathBuf {
+fn cache_file(base: &Path, root: &Path, unprivileged: bool) -> PathBuf {
+    let mode = if unprivileged { "directory" } else { "volume" };
     base.join(format!(
-        "{}.idx",
+        "{}-{mode}.idx",
         root.to_string_lossy().chars().next().unwrap()
     ))
 }
@@ -38,7 +63,7 @@ pub(super) struct State {
 fn string(buf: &mut Vec<u8>, s: &OsStr) -> io::Result<()> {
     let start = buf.len();
     buf.extend([0, 0]);
-    for u in s.encode_wide() {
+    for u in name_units(s) {
         buf.extend(u.to_le_bytes());
     }
     let n = u16::try_from((buf.len() - start - 2) / 2).map_err(|_| invalid())?;
@@ -128,7 +153,7 @@ impl<R: Read> Reader<R> {
         if component && (units == [46] || units == [46, 46]) {
             return Err(invalid());
         }
-        Ok(OsString::from_wide(units))
+        Ok(name_from_units(units))
     }
 }
 fn rules_key(rules: &[String]) -> u32 {
@@ -150,7 +175,7 @@ impl Volume {
         let mut buf = Vec::with_capacity(BLOCK);
         let mut written = 0;
         let mut crc = crc32fast::Hasher::new();
-        buf.extend(MAGIC);
+        buf.extend(magic(self.unprivileged));
         buf.extend(self.serial.to_le_bytes());
         buf.extend(self.journal_id.to_le_bytes());
         buf.extend(self.next.to_le_bytes());
@@ -183,26 +208,23 @@ impl Volume {
             count += dir.records.len();
             let mut links = dir.links.iter().peekable();
             for (i, r) in dir.records.iter().enumerate() {
-                let mut flags = if r.hidden { HIDDEN } else { 0 };
+                let mut flags = kind_flags(r.kind) | if r.hidden { HIDDEN } else { 0 };
                 let mut child = None;
-                if r.kind == Kind::Folder {
-                    flags |= FOLDER;
-                    if r.descend {
-                        let sub = path.join(r.file);
-                        // A parent listing can include an inaccessible directory
-                        // with no readable ID or children. Keep its name as a
-                        // leaf, but never drop indexed descendants to save a cache.
-                        if let Some(folder) = c.dirs.get(&sub) {
-                            let id = match ids.get(&(parent, r.file)) {
-                                Some(&id) => Some(id),
-                                None if folder.records.len() == 0 => directory_id(&sub).ok(),
-                                None => Some(directory_id(&sub)?),
-                            };
-                            if let Some(id) = id {
-                                child = Some(id);
-                                flags |= CHILD;
-                                queue.push_back((id, sub));
-                            }
+                if r.kind == Kind::Folder && r.descend {
+                    let sub = path.join(r.file);
+                    // A parent listing can include an inaccessible directory
+                    // with no readable ID or children. Keep its name as a
+                    // leaf, but never drop indexed descendants to save a cache.
+                    if let Some(folder) = c.dirs.get(&sub) {
+                        let id = match ids.get(&(parent, r.file)) {
+                            Some(&id) => Some(id),
+                            None if folder.records.len() == 0 => directory_id(&sub).ok(),
+                            None => Some(directory_id(&sub)?),
+                        };
+                        if let Some(id) = id {
+                            child = Some(id);
+                            flags |= CHILD;
+                            queue.push_back((id, sub));
                         }
                     }
                 }
@@ -255,7 +277,10 @@ impl Volume {
         }
         let payload = (meta.len() as usize).checked_sub(4).ok_or_else(invalid)?;
         let mut r = Reader::new(file, payload);
-        if &r.bytes::<8>()? != MAGIC || r.u32()? != self.serial || r.u64()? != self.journal_id {
+        if &r.bytes::<8>()? != magic(self.unprivileged)
+            || r.u32()? != self.serial
+            || r.u64()? != self.journal_id
+        {
             return Err(invalid());
         }
         let next = i64::from_le_bytes(r.bytes()?);
@@ -301,7 +326,7 @@ impl Volume {
             for i in 0..n {
                 let flags = r.bytes::<1>()?[0];
                 let name = r.string(true)?;
-                let kind = classify(&name, flags & FOLDER != 0);
+                let kind = cached_kind(flags)?;
                 if flags & CHILD != 0 {
                     let id = r.u64()?;
                     if kind != Kind::Folder || root_id(id) {
@@ -319,7 +344,7 @@ impl Volume {
                 }
                 if flags & LINK != 0 {
                     let target = PathBuf::from(r.string(false)?);
-                    if !target.is_absolute() || !rec.key.ends_with(".lnk") {
+                    if kind != Kind::App || !target.is_absolute() || !rec.key.ends_with(".lnk") {
                         return Err(invalid());
                     }
                     dir.add_link((i, target));
@@ -346,15 +371,16 @@ impl Volume {
         self.build = None;
         c.dirs.snapshots.push(dirs);
         c.counts[self.root] = count;
-        let mut batches = 0;
+        let mut _batches = 0;
         while self.next < log.next {
-            batches += 1;
+            _batches += 1;
             self.poll(c)?;
         }
+        #[cfg(debug_assertions)]
         eprintln!(
             "Possu cache: {} restored, {} USN batches replayed",
             self.path.display(),
-            batches
+            _batches
         );
         self.cache = State {
             restored: true,
@@ -408,9 +434,10 @@ impl Volumes {
     pub fn restore(&mut self, c: &mut Catalog, base: &Path) {
         for v in &mut self.0 {
             let next = v.next;
-            if let Err(error) = v.restore(c, &cache_file(base, &v.path)) {
+            if let Err(_error) = v.restore(c, &cache_file(base, &v.path, v.unprivileged)) {
+                #[cfg(debug_assertions)]
                 eprintln!(
-                    "Possu cache: {} could not restore: {error}",
+                    "Possu cache: {} could not restore: {_error}",
                     v.path.display()
                 );
                 if v.build.is_some() {
@@ -432,7 +459,7 @@ impl Volumes {
             && self.0.iter().all(|v| {
                 v.build.is_none()
                     && v.cache.checkpoint.is_some_and(|(_, next)| next >= 0)
-                    && cache_file(base, &v.path).is_file()
+                    && cache_file(base, &v.path, v.unprivileged).is_file()
             })
     }
     pub fn restored(&self) -> HashSet<PathBuf> {
@@ -452,9 +479,13 @@ impl Volumes {
             {
                 continue;
             }
-            let result = fs::create_dir_all(base)
-                .and_then(|()| replace(&cache_file(base, &v.path), |file| v.encode(c, file)));
+            let result = fs::create_dir_all(base).and_then(|()| {
+                replace(&cache_file(base, &v.path, v.unprivileged), |file| {
+                    v.encode(c, file)
+                })
+            });
             let saved = if result.is_ok() { v.next } else { -1 };
+            #[cfg(debug_assertions)]
             match result {
                 Ok(n) => eprintln!("Possu cache: {} saved {} bytes", v.path.display(), n),
                 Err(e) => eprintln!("Possu cache: {} write failed: {e}", v.path.display()),
@@ -490,8 +521,29 @@ mod tests {
 
     use super::*;
     #[test]
+    fn shortcut_kinds_survive_checkpoint_flags() {
+        for kind in [Kind::App, Kind::File, Kind::Folder] {
+            let flags = kind_flags(kind) | HIDDEN | META;
+            assert_eq!(cached_kind(flags).unwrap(), kind);
+            assert_eq!(flags & CHILD, 0);
+        }
+        assert!(cached_kind(FILE | FOLDER).is_err());
+        assert_ne!(magic(true), b"POSSUD02");
+        assert_ne!(magic(false), b"POSSUM02");
+    }
+
+    #[test]
+    fn cache_isolated_by_access_mode() {
+        let root = Path::new("C:/");
+        let base = Path::new("cache");
+        assert_ne!(magic(true), magic(false));
+        assert_eq!(cache_file(base, root, true), base.join("C-directory.idx"));
+        assert_eq!(cache_file(base, root, false), base.join("C-volume.idx"));
+    }
+
+    #[test]
     fn names_roundtrip_and_truncation() {
-        let name = OsString::from_wide(&[0xd800, 0x4e2d, 0x6587]);
+        let name = name_from_units(&[0xd800, 0x4e2d, 0x6587]);
         let mut bytes = vec![];
         string(&mut bytes, &name).unwrap();
         assert_eq!(
@@ -520,11 +572,14 @@ mod tests {
     #[test]
     #[ignore = "reads existing local drive snapshots without replacing them"]
     fn check_restored_snapshots() {
-        let _com = possu_files::links::Apartment::init();
         let base = location().unwrap();
         let roots: Vec<_> = (b'A'..=b'Z')
             .map(|letter| (PathBuf::from(format!("{}:\\", letter as char)), false))
-            .filter(|(p, _)| cache_file(&base, p).exists())
+            .filter(|(p, _)| {
+                [true, false]
+                    .into_iter()
+                    .any(|mode| cache_file(&base, p, mode).exists())
+            })
             .collect();
         let mut c = Catalog::new(
             roots.clone(),
@@ -562,7 +617,7 @@ mod tests {
         let base = temp.join(format!("possu-cache-test-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
         let result = std::panic::catch_unwind(|| {
-            let path = cache_file(&base, &root);
+            let path;
             let old = base.join("before.txt");
             let new = base.join("改名.txt");
             fs::write(&old, b"test").unwrap();
@@ -580,6 +635,7 @@ mod tests {
                 assert!(vs.active());
                 assert!(!vs.can_unload(1, &base));
                 vs.checkpoint(&c, &base);
+                path = cache_file(&base, &root, vs.unprivileged().contains(&root));
                 assert!(path.is_file());
                 assert!(vs.can_unload(1, &base));
                 assert!(!vs.can_unload(2, &base));

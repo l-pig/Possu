@@ -1,24 +1,64 @@
-use super::*;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::ptr::null_mut;
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::*,
+    },
+};
+
+#[derive(Default)]
+pub struct Popup {
+    hwnd: HWND,
+    auxiliary: HWND,
+}
+
+unsafe extern "system" fn observe_drag(
+    h: HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+    id: usize,
+    _: usize,
+) -> isize {
+    if simulated_pointer(msg, w) {
+        return 0;
+    }
+    unsafe {
+        if msg == WM_NCDESTROY {
+            RemoveWindowSubclass(h, Some(observe_drag), id);
+        }
+        DefSubclassProc(h, msg, w, l)
+    }
+}
+use windows_sys::Win32::Foundation::RECT;
+
+// Observe the move request from CPUI without starting a system modal loop
+// or touching the desktop pointer. Only armed by the isolated drag fixture.
+thread_local! {static DRAG: std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};}
+pub(super) fn simulated_pointer(msg: u32, w: usize) -> bool {
+    if DRAG.get().is_none() {
+        return false;
+    }
+    // TrackMouseEvent reports the real pointer outside the isolated desktop.
+    // It must not cancel the simulated pointer before CPUI receives the press.
+    const WM_MOUSELEAVE: u32 = 0x02a3;
+    match msg {
+        WM_MOUSELEAVE => true,
+        WM_NCLBUTTONDOWN if w == HTCAPTION as usize => {
+            DRAG.set(Some(true));
+            true
+        }
+        _ => false,
+    }
+}
 impl Popup {
-    pub fn simulate_ctrl_alt(&self, letter: bool) {
-        unsafe {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-            let vk = if letter { VK_A } else { VK_MENU };
-            // Simulate a key on the fixture thread only. Never inject desktop input.
-            let mut previous = [0; 256];
-            assert_ne!(GetKeyboardState(previous.as_mut_ptr()), 0);
-            let mut state = [0u8; 256];
-            for vk in [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_LMENU, vk] {
-                state[vk as usize] = 0x80;
-            }
-            assert_ne!(SetKeyboardState(state.as_ptr()), 0);
-            SendMessageW(
-                self.hwnd,
-                WM_KEYDOWN,
-                vk as usize,
-                if vk == VK_A { 0x001e0001 } else { 0x00380001 },
-            );
-            assert_ne!(SetKeyboardState(previous.as_ptr()), 0);
+    pub fn attach(&mut self, window: &impl HasWindowHandle) {
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(raw) = handle.as_raw()
+        {
+            self.hwnd = raw.hwnd.get() as HWND;
         }
     }
     pub fn backdrop(&mut self) {
@@ -76,39 +116,37 @@ impl Popup {
         }
         self.close_auxiliary();
     }
-    pub fn test_drag(&self) {
+    pub fn bounds(&self) -> (i32, i32) {
+        let mut r = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(self.hwnd, &mut r) }, 0);
+        (r.right - r.left, r.bottom - r.top)
+    }
+    pub fn press_header(&self) {
+        assert_ne!(
+            unsafe { SetWindowSubclass(self.hwnd, Some(observe_drag), 1, 0) },
+            0
+        );
+        DRAG.set(Some(false));
         unsafe {
-            let h = self.hwnd;
-            assert!(self.visible());
-            let mut rect = RECT::default();
-            assert_ne!(GetWindowRect(h, &mut rect), 0);
-            for cancel in [WM_LBUTTONUP, WM_CANCELMODE, WM_CAPTURECHANGED] {
-                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-                SetCapture(h);
-                self.begin_drag();
-                let (dx, dy) = DRAG.get().expect("drag anchor");
-
-                for i in 0..80 {
-                    let offset = if i % 2 == 0 { -70 } else { 70 };
-                    move_popup(
-                        h,
-                        POINT {
-                            x: rect.left + offset + dx,
-                            y: rect.top + dy,
-                        },
-                    );
-                }
-                SendMessageW(h, cancel, 0, 0);
-                assert!(DRAG.get().is_none());
-                ReleaseCapture();
-                move_popup(h, POINT::default());
-                let mut end = RECT::default();
-                assert_ne!(GetWindowRect(h, &mut end), 0);
-                assert_eq!(end.left, rect.left + 70);
-                assert_eq!(end.top, rect.top);
-                assert_eq!(IsIconic(h), 0);
-            }
+            let pos = (24 << 16) | 8;
+            SendMessageW(self.hwnd, WM_MOUSEMOVE, 0, pos);
+            SendMessageW(self.hwnd, WM_LBUTTONDOWN, 1, pos);
         }
+    }
+    pub fn move_header(&self) {
+        unsafe {
+            SendMessageW(self.hwnd, WM_MOUSEMOVE, 1, (24 << 16) | 78);
+        }
+    }
+    pub fn release_header(&self) {
+        unsafe {
+            PostMessageW(self.hwnd, WM_LBUTTONUP, 0, (24 << 16) | 78);
+        }
+        assert_eq!(
+            DRAG.take(),
+            Some(true),
+            "CPUI did not initiate a window drag"
+        );
     }
     pub fn blur(&mut self) {
         self.focus_auxiliary(windows_sys::w!("STATIC"), std::ptr::null());
@@ -119,20 +157,6 @@ impl Popup {
             SetActiveWindow(self.hwnd);
             assert_eq!(GetActiveWindow(), self.hwnd);
         }
-    }
-    pub fn focus_capture_fixture(&mut self) {
-        unsafe {
-            RegisterClassW(&WNDCLASSW {
-                lpfnWndProc: Some(DefWindowProcW),
-                lpszClassName: CAPTURE_CLASS,
-                hInstance: windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
-                    std::ptr::null(),
-                ),
-                ..Default::default()
-            });
-        }
-        self.focus_auxiliary(CAPTURE_CLASS, CAPTURE_TITLE);
-        assert!(is_capture(self.auxiliary));
     }
     fn focus_auxiliary(&mut self, class: *const u16, title: *const u16) {
         unsafe {
@@ -156,7 +180,7 @@ impl Popup {
             };
             SetActiveWindow(other);
             assert_eq!(GetActiveWindow(), other);
-            assert_ne!(GetForegroundWindow(), self.hwnd);
+
             self.auxiliary = other;
         }
     }

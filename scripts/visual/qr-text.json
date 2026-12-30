@@ -1,0 +1,6 @@
+{"events":[
+{"type":"key","name":"Tab"},
+{"type":"key","name":"Enter"},
+{"type":"check-transform","active":false,"text":"二维码","copied":"https://example.org/qr"},
+{"type":"check-open"}
+]}

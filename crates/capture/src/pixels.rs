@@ -41,7 +41,7 @@ impl<'a> Image<'a> {
         Some(dim)
     }
 
-    fn rows(&self, a: Area) -> Option<impl DoubleEndedIterator<Item = &[u32]>> {
+    pub fn rows(&self, a: Area) -> Option<impl DoubleEndedIterator<Item = &[u32]>> {
         if a.l < 0
             || a.t < 0
             || a.r <= a.l
@@ -79,31 +79,20 @@ impl<'a> Image<'a> {
         true
     }
 
-    /// CF_DIB uses a 40-byte bitmap info header and positive-height bottom-up BGRX rows.
-    /// Crop while encoding, so a separate selection-sized graphics surface isn't needed.
-    pub fn dib(&self, a: Area) -> Option<Vec<u8>> {
+    /// Crop top-down RGB pixels for image consumers. The fourth byte of
+    /// a desktop pixel is padding, not an opacity channel.
+    pub fn rgba(&self, a: Area) -> Option<Vec<u8>> {
         let rows = self.rows(a)?;
-        let size = (a.w() as usize)
+        let len = (a.w() as usize)
             .checked_mul(a.h() as usize)?
-            .checked_mul(4)?
-            .checked_add(40)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size).ok()?;
-        bytes.extend_from_slice(&40u32.to_le_bytes());
-        bytes.extend_from_slice(&a.w().to_le_bytes());
-        bytes.extend_from_slice(&a.h().to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&32u16.to_le_bytes());
-        bytes.resize(40, 0);
-        for row in rows.rev() {
-            #[cfg(target_endian = "little")]
-            bytes.extend_from_slice(bytemuck::cast_slice(row));
-            #[cfg(target_endian = "big")]
-            for p in row {
-                bytes.extend_from_slice(&p.to_le_bytes());
-            }
+            .checked_mul(4)?;
+        let mut result = Vec::new();
+        result.try_reserve_exact(len).ok()?;
+        for pixel in rows.flatten() {
+            let [b, g, r, _] = pixel.to_le_bytes();
+            result.extend_from_slice(&[r, g, b, 255]);
         }
-        Some(bytes)
+        Some(result)
     }
 }
 
@@ -112,26 +101,21 @@ mod tests {
     use super::*;
     use crate::{model::pt, properties::area};
     #[test]
-    fn clipboard_bitmap_is_bottom_up() {
+    fn clipboard_crop_is_top_down_opaque_rgba() {
         let mut pixels = [1, 0xff0000, 0x00ff00, 2, 0x0000ff, 0xffffff];
         let img = Image {
             pixels: &mut pixels,
             width: 3,
             height: 2,
         };
-        let dib = img.dib(area(1, 0, 2, 2)).unwrap();
-        assert_eq!(dib.len(), 56);
         assert_eq!(
-            &dib[..16],
-            &[40, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0]
+            img.rgba(area(1, 0, 2, 2)).unwrap(),
+            [
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255
+            ]
         );
-        assert!(dib[16..40].iter().all(|&b| b == 0));
-        assert_eq!(
-            &dib[40..],
-            &[255, 0, 0, 0, 255, 255, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0]
-        );
-        assert!(img.dib(area(2, 1, 2, 1)).is_none());
-        assert!(img.dib(area(0, 0, 0, 0)).is_none());
+        assert!(img.rgba(area(2, 1, 2, 1)).is_none());
+        assert!(img.rgba(area(0, 0, 0, 0)).is_none());
     }
     #[test]
     fn copy_and_sample_stay_within_rows() {

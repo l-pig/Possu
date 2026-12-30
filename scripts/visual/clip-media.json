@@ -1,0 +1,16 @@
+{"events":[
+ {"type":"check-monitor","enabled":false},
+ {"type":"key","name":"Ctrl-R"},{"type":"check-monitor","enabled":true},
+ {"type":"tap","key":"clip-monitor"},{"type":"check-monitor","enabled":false},
+ {"type":"key","name":"Ctrl-D"},{"type":"key","name":"Ctrl-Tab"},
+ {"type":"check-clip","index":0,"item":0},
+ {"type":"key","name":"Ctrl-D"},{"type":"check-clip","index":0},
+ {"type":"key","name":"Ctrl-Tab"},{"type":"check-clip","index":0,"item":0},
+ {"type":"key","name":"Ctrl-C"},{"type":"check-media-copy","index":0},
+ {"type":"key","name":"Down"},{"type":"key","name":"Enter"},{"type":"check-media-copy","index":1},
+ {"type":"key","name":"Down"},{"type":"key","name":"Ctrl-C"},{"type":"check-media-copy","index":2},
+ {"type":"key","name":"Ctrl-P"},{"type":"check-clip","index":0,"item":2},
+ {"type":"tap","key":"search"},{"type":"type","text":"app.rs"},
+ {"type":"check-clip","index":0,"item":2},
+ {"type":"key","name":"Ctrl-C"},{"type":"check-media-copy","index":2}
+]}

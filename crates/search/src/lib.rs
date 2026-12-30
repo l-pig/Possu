@@ -1,8 +1,15 @@
+#![cfg(windows)]
 #![deny(unsafe_code)]
 //! Search catalog, ranking, compact storage and Windows NTFS indexing.
 use possu_files::redirected;
-#[cfg(windows)]
+mod applications;
+pub mod browse;
+mod index;
+#[cfg(feature = "native-index")]
 pub mod ntfs;
+pub mod snapshots;
+pub mod watch;
+pub use index::Index;
 mod packed;
 mod pattern;
 pub use pattern::SearchMode;
@@ -19,18 +26,22 @@ pub enum Kind {
     Folder,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
     pub kind: Kind,
-    #[cfg(windows)]
     pub bytes: u64,
-    #[cfg(windows)]
     pub modified: String,
 }
 
 impl Entry {
+    pub fn is_shortcut(&self) -> bool {
+        self.path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+    }
+
     pub fn new(path: PathBuf, kind: Kind) -> Self {
         let name = if kind == Kind::App {
             path.file_stem()
@@ -44,9 +55,7 @@ impl Entry {
             name,
             path,
             kind,
-            #[cfg(windows)]
             bytes: 0,
-            #[cfg(windows)]
             modified: String::new(),
         }
     }
@@ -128,7 +137,6 @@ struct Record<F = std::ffi::OsString, K = Box<str>> {
     key: K,
     file: F,
     kind: Kind,
-    #[cfg(windows)]
     bytes: u64,
     hidden: bool,
     descend: bool,
@@ -143,7 +151,6 @@ impl Record {
             key,
             file,
             kind,
-            #[cfg(windows)]
             bytes: 0,
             hidden: false,
             descend: false,
@@ -155,13 +162,11 @@ impl Record {
 impl Record<std::ffi::OsString, ()> {
     fn visible(&self, parent: &Path) -> Entry {
         let item = Entry::new(parent.join(&self.file), self.kind);
-        #[cfg(windows)]
-        let item = if self.modified == 0 {
-            use std::os::windows::fs::MetadataExt;
+        if self.modified == 0 {
             if let Ok(meta) = fs::symlink_metadata(&item.path) {
                 Entry {
                     bytes: meta.len(),
-                    modified: stamp(meta.last_write_time()),
+                    modified: stamp(possu_platform::metadata::modified(&meta)),
                     ..item
                 }
             } else {
@@ -173,8 +178,7 @@ impl Record<std::ffi::OsString, ()> {
                 modified: stamp(self.modified),
                 ..item
             }
-        };
-        item
+        }
     }
 }
 
@@ -223,7 +227,33 @@ impl Directory {
             links: self.links.as_ref().map_or(&[], |links| &links.0),
         }
     }
-    #[cfg(any(windows, test))]
+    fn shortcut_kind(
+        &mut self,
+        name: &std::ffi::OsStr,
+        kind: Kind,
+        attrs: possu_files::Attributes,
+    ) -> Kind {
+        if kind != Kind::App
+            || !attrs.can_read()
+            || !Path::new(name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            return kind;
+        }
+        use possu_files::links::{Shortcut, inspect};
+        match inspect(&self.records.path().join(name)) {
+            Some(Shortcut::Folder) => Kind::Folder,
+            Some(Shortcut::File) => Kind::File,
+            Some(Shortcut::Application(Some(target))) => {
+                self.add_link((self.records.len(), target));
+                Kind::App
+            }
+            // Preserve independent launch modes and opaque Shell entries.
+            Some(Shortcut::Application(None)) | None => kind,
+        }
+    }
+
     fn add_link(&mut self, link: (usize, PathBuf)) {
         self.links.get_or_insert_default().0.push(link);
     }
@@ -232,14 +262,14 @@ impl Directory {
 #[derive(Clone, Copy)]
 enum DirectoryPath<'a> {
     Live(&'a Path),
-    #[cfg(any(windows, test))]
+    #[cfg(any(feature = "native-index", test))]
     Packed(&'a packed::Snapshot, u32),
 }
 impl<'a> DirectoryPath<'a> {
     fn resolve(self) -> std::borrow::Cow<'a, Path> {
         match self {
             Self::Live(path) => std::borrow::Cow::Borrowed(path),
-            #[cfg(any(windows, test))]
+            #[cfg(any(feature = "native-index", test))]
             Self::Packed(snapshot, i) => std::borrow::Cow::Owned(snapshot.path(i)),
         }
     }
@@ -253,7 +283,7 @@ struct DirectoryView<'a> {
 #[derive(Default)]
 struct Directories {
     live: HashSet<Directory>,
-    #[cfg(any(windows, test))]
+    #[cfg(any(feature = "native-index", test))]
     snapshots: Vec<packed::Snapshot>,
 }
 impl Directories {
@@ -261,7 +291,7 @@ impl Directories {
         if let Some(d) = self.live.get(path) {
             return Some(d.view());
         }
-        #[cfg(any(windows, test))]
+        #[cfg(any(feature = "native-index", test))]
         for snapshot in &self.snapshots {
             if let Some(view) = snapshot.get(path) {
                 return Some(view);
@@ -276,7 +306,7 @@ impl Directories {
         if let Some(d) = self.live.take(path) {
             return Some(d);
         }
-        #[cfg(any(windows, test))]
+        #[cfg(any(feature = "native-index", test))]
         for snapshot in &mut self.snapshots {
             if let Some(d) = snapshot.take(path) {
                 return Some(d);
@@ -287,11 +317,11 @@ impl Directories {
     #[cfg(test)]
     fn iter(&self) -> impl Iterator<Item = DirectoryView<'_>> {
         let live = self.live.iter().map(Directory::view);
-        #[cfg(any(windows, test))]
+        #[cfg(any(feature = "native-index", test))]
         let live = live.chain(self.snapshots.iter().flat_map(|s| s.iter()));
         live
     }
-    #[cfg(windows)]
+    #[cfg(feature = "native-index")]
     fn remove_root(&mut self, root: usize) {
         self.live.retain(|d| d.root != root);
         self.snapshots.retain(|s| s.root != root);
@@ -350,15 +380,11 @@ impl Catalog {
                 }
             }
         }
-        // Old snapshots omit the target of every link with arguments.
-        // Repair the launcher folders after cache validation. Taskbar links
+        // Retry unresolved launcher targets after cache validation. Taskbar links
         // participate in full search only, never in home recommendations.
-        #[cfg(windows)]
+        #[cfg(feature = "native-index")]
         if !self.dirs.snapshots.is_empty() {
-            let taskbar = std::env::var_os("APPDATA").map(|base| {
-                PathBuf::from(base)
-                    .join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
-            });
+            let taskbar = possu_platform::paths::pinned_apps();
             for path in home.keys().chain(taskbar.iter()) {
                 let Some(folder) = self.dirs.get(path) else {
                     continue;
@@ -372,7 +398,8 @@ impl Catalog {
                         continue;
                     }
                     let link = path.join(r.file);
-                    if fs::symlink_metadata(&link).is_ok_and(|m| m.is_file() && !redirected(&m))
+                    if fs::symlink_metadata(&link)
+                        .is_ok_and(|m| m.is_file() && possu_files::attributes(&m).can_read())
                         && let Some(target) = possu_files::links::target(&link)
                     {
                         recovered.push((i, target));
@@ -392,7 +419,6 @@ impl Catalog {
     }
     // A lightweight startup catalog reads only direct home entries and
     // Start Menu descendants. Keep drive ownership for counts and exclusions.
-    #[cfg(any(windows, test))]
     pub fn limit_to_home(&mut self, folders: &[(PathBuf, bool)]) -> Vec<(PathBuf, bool)> {
         self.home_only = true;
         self.pending.clear();
@@ -480,8 +506,9 @@ impl Catalog {
                 if !self.rules.is_empty() && excluded(&child.path(), meta.is_dir(), &self.rules) {
                     continue;
                 }
+                let attrs = possu_files::attributes(&meta);
                 let descend = meta.is_dir()
-                    && !redirected(&meta)
+                    && !attrs.redirected
                     && (!self.home_only
                         || self
                             .home
@@ -503,6 +530,7 @@ impl Catalog {
                     }
                 }
                 let kind = classify(&name, meta.is_dir());
+                let kind = next.shortcut_kind(&name, kind, attrs);
                 let traversal_only = self.roots[root].1 && kind != Kind::App;
                 if traversal_only && !descend {
                     continue;
@@ -510,26 +538,11 @@ impl Catalog {
                 let record = Record {
                     descend,
                     traversal_only,
+                    hidden: attrs.hidden,
+                    bytes: meta.len(),
+                    modified: possu_platform::metadata::modified(&meta),
                     ..Record::new(name, kind)
                 };
-                #[cfg(windows)]
-                let record = {
-                    use std::os::windows::fs::MetadataExt;
-                    Record {
-                        hidden: meta.file_attributes() & 0x6 != 0,
-                        bytes: meta.len(),
-                        modified: meta.last_write_time(),
-                        ..record
-                    }
-                };
-                #[cfg(windows)]
-                if record.kind == Kind::App
-                    && record.key.ends_with(".lnk")
-                    && !redirected(&meta)
-                    && let Some(target) = possu_files::links::target(&child.path())
-                {
-                    next.add_link((next.records.len(), target));
-                }
                 next.records.push(record);
             }
         }
@@ -590,13 +603,23 @@ struct Query {
     folders: Option<bool>,
     path: bool,
     quoted: bool,
+    explicit_executable: bool,
     simple_ascii: bool,
     all_names: bool,
 }
 impl Query {
     fn parse(input: &str) -> Result<Self, &'static str> {
         let (input, mode, pattern) = pattern::split(input);
-        let mut query = Self::default();
+        // Remember suffixes before glob compilation consumes the original terms.
+        let explicit_executable = [input, pattern].iter().any(|part| {
+            part.as_bytes()
+                .windows(4)
+                .any(|s| s.eq_ignore_ascii_case(b".exe") || s.eq_ignore_ascii_case(b".lnk"))
+        });
+        let mut query = Self {
+            explicit_executable,
+            ..Self::default()
+        };
         let input = input.to_lowercase().replace('\\', "/");
         for (n, part) in input.split('"').enumerate() {
             if n % 2 != 0 {
@@ -811,23 +834,10 @@ impl Query {
     }
 }
 
-// Some Windows packages install both Product/bin/product.exe (CLI) and
-// Product/product-win.exe (GUI). Only pair these exact sibling layouts.
-fn app_identity(path: &Path, group_launchers: bool) -> (String, bool) {
-    let key = path.to_string_lossy().replace('\\', "/").to_lowercase();
-    if group_launchers
-        && let Some((base, file)) = key.rsplit_once("/bin/")
-        && let Some(stem) = file.strip_suffix(".exe")
-        && base.rsplit('/').next() == Some(stem)
-    {
-        return (format!("{base}/{stem}-win.exe"), true);
-    }
-    (key, false)
-}
-
 // Only candidates that can enter the page heap or the application dedup
 // table own strings. No reference to a completed mapping window escapes.
-type Priority = (bool, u8, bool, std::cmp::Reverse<u64>);
+pub type Boost<'a> = dyn Fn(&Path, &std::ffi::OsStr) -> u16 + 'a;
+type Priority = (bool, u16, u8, bool, std::cmp::Reverse<u64>);
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
 struct Hit {
     priority: Priority,
@@ -851,6 +861,17 @@ impl Catalog {
         pinned: &HashSet<PathBuf>,
         page: usize,
     ) -> Matches {
+        self.find_ranked(input, filter, pinned, page, None)
+    }
+
+    pub fn find_ranked(
+        &mut self,
+        input: &str,
+        filter: Filter,
+        pinned: &HashSet<PathBuf>,
+        page: usize,
+        boost: Option<&Boost<'_>>,
+    ) -> Matches {
         let query = match Query::parse(input) {
             Ok(query) => query,
             Err(message) => {
@@ -862,7 +883,8 @@ impl Catalog {
                 };
             }
         };
-        let found = self.collect_matches(&query, input.trim().is_empty(), filter, pinned, page);
+        let found =
+            self.collect_matches(&query, input.trim().is_empty(), filter, pinned, page, boost);
         if found.counts == [0; 4]
             && matches!(
                 filter,
@@ -876,7 +898,7 @@ impl Catalog {
                 near_suffix: Some(suffix.to_lowercase()),
                 ..Query::default()
             };
-            let similar = self.collect_matches(&suggestion, false, filter, pinned, page);
+            let similar = self.collect_matches(&suggestion, false, filter, pinned, page, boost);
             if similar.counts != [0; 4] {
                 return similar;
             }
@@ -890,19 +912,16 @@ impl Catalog {
         filter: Filter,
         pinned: &HashSet<PathBuf>,
         page: usize,
+        boost: Option<&Boost<'_>>,
     ) -> Matches {
         let mode = query.mode();
         let mut groups = std::array::from_fn::<_, 4, _>(|_| BinaryHeap::new());
         let mut counts = [0; 4];
-        type AppPreference = (bool, bool, u8, bool, bool, Hit);
-        let mut apps: HashMap<String, (usize, AppPreference)> = HashMap::new();
-        let group_launchers = mode == SearchMode::Text
-            && !query.path
+        let mut apps = applications::Applications::default();
+        let group_apps = !query.path
             && query.extensions.is_empty()
-            && !query
-                .terms
-                .iter()
-                .any(|v| v.ends_with(".exe") || v.ends_with(".lnk"));
+            && query.folders.is_none()
+            && !query.explicit_executable;
         let capacity = (page + 1) * PAGE_SIZE;
         let offset = page * PAGE_SIZE;
         let pinned_names: HashSet<_> = pinned.iter().filter_map(|p| p.file_name()).collect();
@@ -980,7 +999,15 @@ impl Catalog {
 
                 let recent = if home.is_some() { record.modified } else { 0 };
                 let link = key.ends_with(".lnk");
-                let priority = (!fixed, rank, link, std::cmp::Reverse(recent));
+                // Rank before truncation. Pins and exact matches stay ahead of
+                // all weaker matches even at the maximum learned weight.
+                let bonus = boost.map_or(0, |score| score(dir(), record.file).min(500));
+                let cost = if rank == 0 {
+                    500
+                } else {
+                    1000 + 250 * u16::from(rank - 1)
+                };
+                let priority = (!fixed, cost - bonus, rank, link, std::cmp::Reverse(recent));
                 let own = || Hit {
                     priority,
                     key: key.into(),
@@ -989,7 +1016,6 @@ impl Catalog {
                         file: record.file.to_owned(),
                         key: (),
                         kind: record.kind,
-                        #[cfg(windows)]
                         bytes: record.bytes,
                         hidden: record.hidden,
                         descend: record.descend,
@@ -997,30 +1023,13 @@ impl Catalog {
                         modified: record.modified,
                     },
                 };
-                if record.kind == Kind::App {
-                    let path = if key.ends_with(".exe") {
-                        Some(dir().join(record.file))
-                    } else {
-                        folder
-                            .links
-                            .binary_search_by_key(&idx, |v| v.0)
-                            .ok()
-                            .map(|i| folder.links[i].1.clone())
-                    };
-                    if let Some(path) = path {
-                        let (identity, cli) = app_identity(&path, group_launchers);
-                        let taskbar = link && dir().ends_with("User Pinned/TaskBar");
-                        let preference = (!fixed, cli, rank, link, taskbar, own());
-                        match apps.entry(identity) {
-                            std::collections::hash_map::Entry::Occupied(mut best) => {
-                                if preference < best.get().1 {
-                                    best.insert((group, preference));
-                                }
-                            }
-                            std::collections::hash_map::Entry::Vacant(slot) => {
-                                slot.insert((group, preference));
-                            }
-                        }
+                if group_apps && record.kind == Kind::App {
+                    if key.ends_with(".exe") {
+                        apps.add(&dir().join(record.file), group, own());
+                        continue;
+                    }
+                    if link && let Ok(i) = folder.links.binary_search_by_key(&idx, |v| v.0) {
+                        apps.add(&folder.links[i].1, group, own());
                         continue;
                     }
                 }
@@ -1050,12 +1059,12 @@ impl Catalog {
             for d in &self.dirs.live {
                 visit(d.view());
             }
-            #[cfg(any(windows, test))]
+            #[cfg(any(feature = "native-index", test))]
             for s in &mut self.dirs.snapshots {
                 s.scan(query, filter, &mut visit);
             }
         }
-        for (group, (_, _, _, _, _, hit)) in apps.into_values() {
+        for (group, hit) in apps.results() {
             counts[group] += 1;
             offer(&mut groups[group], capacity, hit);
         }
@@ -1123,20 +1132,14 @@ pub fn overview_limits(counts: [usize; 4]) -> [usize; 4] {
     }
     limits
 }
-#[cfg(windows)]
 pub use possu_platform::time::stamp;
 
-#[cfg(windows)]
 impl Entry {
     pub fn size_label(&self) -> String {
-        match self.kind {
-            Kind::Folder => "文件夹".into(),
-            Kind::App => "应用".into(),
-            Kind::File if self.bytes >= 1048576 => {
-                format!("{:.1} MB", self.bytes as f64 / 1048576.)
-            }
-            Kind::File if self.bytes >= 1024 => format!("{:.1} KB", self.bytes as f64 / 1024.),
-            _ => format!("{} B", self.bytes),
+        if self.kind == Kind::Folder || self.is_shortcut() {
+            "计算中…".into()
+        } else {
+            possu_files::size_label(self.bytes)
         }
     }
     pub fn metadata(&self) -> String {
@@ -1257,6 +1260,66 @@ mod tests {
         assert_eq!(found.counts, [1, 1, 0, 0]);
         assert_eq!(found.entries[0].path, items[1].path);
     }
+    #[test]
+    fn edge_updates_share_the_stable_launcher_only_for_app_searches() {
+        let items = [
+            "C:/Microsoft/EdgeCore/Optimized/msedge.exe",
+            "C:/Microsoft/Edge/Application/159.0.4402.72/msedge.exe",
+            "C:/Microsoft/EdgeCore/159.0.4402.72/msedge.exe",
+            "C:/Microsoft/Edge/Application/159.0.4402.78/msedge.exe",
+            "C:/Microsoft/EdgeCore/159.0.4402.78/msedge.exe",
+            "C:/Microsoft/Edge/Application/msedge.exe",
+        ]
+        .map(|p| Entry::new(p.into(), Kind::App));
+        let mut c = Catalog::from_entries(&items);
+        c.compact_index();
+        for q in [
+            "m*edge",
+            "M*EDGE",
+            "msedge",
+            "edge",
+            "glob:m?edge",
+            "re:msedge$",
+            "*eege",
+        ] {
+            for filter in [Filter::All, Filter::Type(Kind::App)] {
+                let found = c.find(q, filter, &Default::default(), 0);
+                assert_eq!(found.counts, [0, 1, 0, 0], "{q}");
+                assert_eq!(found.entries[0].path, items[5].path);
+            }
+        }
+        let pins = HashSet::from([items[0].path.clone()]);
+        let pinned = c.find("m*edge", Filter::All, &pins, 0);
+        assert_eq!(pinned.counts, [1, 0, 0, 0]);
+        assert_eq!(pinned.entries[0].path, items[0].path);
+        for q in [
+            "msedge.exe",
+            "glob:*.EXE",
+            "ext:exe m*edge",
+            "C:/Microsoft/",
+        ] {
+            assert_eq!(
+                c.find(q, Filter::All, &Default::default(), 0).counts[1],
+                6,
+                "{q}"
+            );
+        }
+        let mut separate = Vec::from(items);
+        for p in [
+            "D:/Microsoft/Edge/Application/msedge.exe",
+            "C:/Microsoft/Edge Beta/Application/msedge.exe",
+            "C:/Microsoft/EdgeCore/Work/msedge.exe",
+            "C:/Portable/msedge.exe",
+        ] {
+            separate.push(Entry::new(p.into(), Kind::App));
+        }
+        let mut c = Catalog::from_entries(&separate);
+        assert_eq!(
+            c.find("m*edge", Filter::All, &Default::default(), 0).counts[1],
+            5
+        );
+    }
+
     #[test]
     fn gui_and_command_entry_share_a_result() {
         let items = [
@@ -1399,6 +1462,32 @@ mod tests {
         assert!(!wildcard("*.tmp", "notes.tmp.txt"));
         assert!(!wildcard("abc*bc", "abc"));
         assert!(!wildcard(".git", ".github"));
+    }
+
+    #[test]
+    fn personalization_precedes_pagination_but_respects_pins_and_exact_matches() {
+        let mut items = (0..80)
+            .map(|i| Entry::new(format!("demo/code{i:02}").into(), Kind::File))
+            .collect::<Vec<_>>();
+        items.push(Entry::new("demo/code".into(), Kind::File));
+        let mut c = Catalog::from_entries(&items);
+        let pinned = HashSet::from([items[5].path.clone()]);
+        let score = |_: &Path, name: &std::ffi::OsStr| if name == "code79" { 500 } else { 0 };
+        let find = |c: &mut Catalog, page| {
+            c.find_ranked(
+                "code",
+                Filter::Type(Kind::File),
+                &pinned,
+                page,
+                Some(&score),
+            )
+            .entries
+        };
+        let first = find(&mut c, 0);
+        assert_eq!(first[0].path, items[5].path);
+        assert_eq!(first[1].path, items[80].path);
+        assert_eq!(first[2].path, items[79].path);
+        assert!(!find(&mut c, 1).iter().any(|e| e.path == items[79].path));
     }
 
     #[test]
@@ -1553,6 +1642,44 @@ mod tests {
         c.changed(paths.to_vec());
         assert_eq!(c.counts()[&dir], 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shortcut_filters_use_indexed_kind_before_and_after_compaction() {
+        let entries = [
+            Entry::new("Recent/Possu.lnk".into(), Kind::Folder),
+            Entry::new("Recent/Possu-ABC.html.lnk".into(), Kind::File),
+            Entry::new("Menu/Possu.lnk".into(), Kind::App),
+        ];
+        let mut c = Catalog::from_entries(&entries);
+        for n in 0..1024 {
+            c.dirs
+                .live
+                .insert(Directory::new(Path::new(&format!("Other/{n}")), 0));
+        }
+        for _ in 0..2 {
+            for item in &entries {
+                let found = c.find("Possu", Filter::Type(item.kind), &HashSet::new(), 0);
+                assert_eq!(found.entries.len(), 1);
+                assert_eq!(found.entries[0].path, item.path);
+            }
+            assert_eq!(
+                c.find("*.lnk", Filter::All, &HashSet::new(), 0).counts,
+                [0, 1, 1, 1]
+            );
+            c.compact_index();
+            assert!(!c.dirs.snapshots.is_empty());
+        }
+    }
+
+    #[test]
+    fn application_extensions_only_apply_to_files() {
+        for ext in ["exe", "lnk", "url"] {
+            let name = format!("Possu.{ext}");
+            assert_eq!(classify(name.as_ref(), false), Kind::App);
+            assert_eq!(classify(name.as_ref(), true), Kind::Folder);
+        }
+        assert_eq!(classify("notes.txt".as_ref(), false), Kind::File);
     }
 
     #[test]

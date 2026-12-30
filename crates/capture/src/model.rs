@@ -89,7 +89,6 @@ pub const TOOLS: [Tool; 9] = [
     Tool::Text,
     Tool::Number,
 ];
-pub const KEYS: &[u8] = b"ROAPHEMTN";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Arrow {
     #[default]
@@ -184,6 +183,30 @@ impl Mark {
             && distance(self.start, self.end) > (self.radius() + 3 * self.dpi / 96) as f32
     }
 
+    /// Conservative paint bounds, including rim, head wings, and the
+    /// quadratic control point (which can lie outside the endpoint box).
+    pub fn step_damage(&self, clip: Area) -> Area {
+        let mut a = self.badge_bounds();
+        let mut pad = (self.dpi * 3 + 95) / 96 + 2;
+        if self.has_leader() {
+            let p = self.arrow_start();
+            let q = self.end;
+            let bend = self.arrow.bend();
+            let cx = (p.x as f32 + q.x as f32 - (q.y - p.y) as f32 * bend) * 0.5;
+            let cy = (p.y as f32 + q.y as f32 + (q.x - p.x) as f32 * bend) * 0.5;
+            a.l = a.l.min(q.x).min(cx.floor() as i32);
+            a.t = a.t.min(q.y).min(cy.floor() as i32);
+            a.r = a.r.max(q.x).max(cx.ceil() as i32);
+            a.b = a.b.max(q.y).max(cy.ceil() as i32);
+            pad += ((8 + 2 * self.width).min(44) * self.dpi + 95) / 96;
+        }
+        Area {
+            l: (a.l - pad).max(clip.l),
+            t: (a.t - pad).max(clip.t),
+            r: (a.r + pad).min(clip.r),
+            b: (a.b + pad).min(clip.b),
+        }
+    }
     pub fn badge_bounds(&self) -> Area {
         let p = self.start;
         let r = self.radius();
@@ -465,7 +488,7 @@ mod tests {
         }
         h.undo();
         h.redo();
-        assert_eq!(h.marks.len(), KEYS.len() - 1);
+        assert_eq!(h.marks.len(), TOOLS.len() - 1);
         h.undo();
         h.commit(Mark::new(Tool::Rect, pt(0, 0), 0, 2));
         h.redo();

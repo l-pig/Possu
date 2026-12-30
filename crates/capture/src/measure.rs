@@ -7,7 +7,51 @@ pub struct Measurement {
     pub end: Point,
 }
 
+use crate::properties::area;
+#[derive(Default)]
+pub struct Ruler {
+    pub measurement: Option<Measurement>,
+    pub dragging: bool,
+    pub copied: bool,
+}
+
 impl Measurement {
+    pub fn readout_box(
+        self,
+        screen: Area,
+        bar: Area,
+        chosen: bool,
+        d: impl Fn(i32) -> i32,
+    ) -> Area {
+        let m = self;
+        let p = m.end;
+
+        let (w, h) = (d(212).min(screen.w()), d(28).min(screen.h()));
+        let x = if p.x + d(16) + w <= screen.r {
+            p.x + d(16)
+        } else {
+            p.x - d(16) - w
+        };
+        let x = x.clamp(screen.l, screen.r - w);
+        let top = p.y - d(16) - h;
+        let bottom = p.y + d(16);
+
+        let above = if m.start.y < p.y {
+            [bottom, top]
+        } else {
+            [top, bottom]
+        };
+        for y in above {
+            if y >= screen.t
+                && y + h <= screen.b
+                && (!chosen || y + h <= bar.t || y >= bar.b || x + w <= bar.l || x >= bar.r)
+            {
+                return area(x, y, w, h);
+            }
+        }
+        area(x, top.clamp(screen.t, screen.b - h), w, h)
+    }
+
     pub fn new(start: Point) -> Self {
         Self { start, end: start }
     }
@@ -71,6 +115,17 @@ mod tests {
         b: 300,
     };
 
+    #[test]
+    fn readout_avoids_toolbar_and_stays_in_monitor() {
+        let m = Measurement::new(pt(450, 120));
+        let rect = m.readout_box(SCREEN, area(200, 76, 300, 28), true, |n| n);
+        assert_eq!(rect, area(222, 136, 212, 28));
+        let small = area(-64, 0, 64, 20);
+        assert_eq!(
+            Measurement::new(pt(-1, 0)).readout_box(small, small, false, |n| n),
+            small
+        );
+    }
     #[test]
     fn physical_readout() {
         let mut m = Measurement::new(pt(260, 100));

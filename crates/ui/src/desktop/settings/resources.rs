@@ -1,8 +1,7 @@
 use super::*;
-#[cfg(feature = "visual-test")]
-use possu_platform::process::Memory;
 use possu_platform::process::{self, Counters};
-use std::{collections::BTreeMap, sync::mpsc, time::Duration};
+use possu_search::snapshots::Sizes;
+use std::{sync::mpsc, time::Duration};
 #[derive(Default)]
 pub(crate) struct Resources {
     pub(crate) stop: Option<mpsc::Sender<()>>,
@@ -13,30 +12,13 @@ struct Sample {
     cpu: Option<f64>,
     rates: Option<(u64, u64)>,
     current: Counters,
-    cache: Option<BTreeMap<String, u64>>,
+    cache: Option<Sizes>,
 }
-fn cache_sizes() -> Option<BTreeMap<String, u64>> {
-    let mut sizes = BTreeMap::new();
+fn cache_sizes() -> Option<Sizes> {
     if crate::visual() {
-        return Some(sizes);
+        return Some(Sizes::default());
     }
-    let files = match fs::read_dir(possu_search::ntfs::location()?) {
-        Ok(v) => v,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(sizes),
-        Err(_) => return None,
-    };
-    for file in files {
-        let file = file.ok()?;
-        let name = file.file_name().to_string_lossy().to_ascii_uppercase();
-        if name.len() == 5
-            && name.ends_with(".IDX")
-            && name.as_bytes()[0].is_ascii_uppercase()
-            && file.file_type().ok()?.is_file()
-        {
-            sizes.insert(name[..1].to_owned(), file.metadata().ok()?.len());
-        }
-    }
-    Some(sizes)
+    Sizes::read(&possu_platform::paths::index_cache()?).ok()
 }
 #[cfg(feature = "visual-test")]
 pub(crate) fn demo_sample(s: &mut Launcher) {
@@ -46,20 +28,17 @@ pub(crate) fn demo_sample(s: &mut Launcher) {
             ticks: None,
             uptime: Some(8078),
             io: None,
-            memory: Some(Memory {
-                private_ws: Some(19400000),
-                total_ws: 44900000,
-                peak_ws: 49900000,
-                commit: 26000000,
-            }),
         },
         cpu: Some(0.6),
         rates: Some((128000000, 4404000)),
-        cache: Some(BTreeMap::from([
-            ("C".into(), 7549747),
-            ("D".into(), 5872026),
-            ("E".into(), 1258291),
-        ])),
+        cache: Some(Sizes {
+            files: 3,
+            drives: std::collections::BTreeMap::from([
+                ("C".into(), 7549747),
+                ("D".into(), 5872026),
+                ("E".into(), 1258291),
+            ]),
+        }),
     });
 }
 impl Sample {
@@ -142,7 +121,6 @@ fn metrics(items: [El; 3]) -> El {
 }
 pub(super) fn page(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El {
     let sample = s.resources.sample.as_ref();
-    let memory = sample.and_then(|v| v.current.memory);
     let rates = sample.and_then(|v| v.rates);
     let uptime = sample
         .and_then(|v| v.current.uptime)
@@ -168,19 +146,15 @@ pub(super) fn page(s: &Launcher, t: Theme, pane: El, anim: &animation::State) ->
         ),
         metric(
             t,
-            "当前私有工作集",
-            memory.and_then(|m| m.private_ws).map(bytes),
-            &memory
-                .map(|m| format!("峰值 {} · 总工作集 {}", bytes(m.peak_ws), bytes(m.total_ws)))
-                .unwrap_or_default(),
+            "读取速率",
+            rates.map(|(read, _)| format!("{}/s", bytes(read))),
+            "当前进程每秒读取的数据量",
         ),
         metric(
             t,
-            "私有提交量",
-            memory.map(|m| bytes(m.commit)),
-            &rates
-                .map(|r| format!("读 {}/s · 写 {}/s", bytes(r.0), bytes(r.1)))
-                .unwrap_or_default(),
+            "写入速率",
+            rates.map(|(_, write)| format!("{}/s", bytes(write))),
+            "当前进程每秒写入的数据量",
         ),
     ]);
     let count = s.counts.values().sum::<usize>();
@@ -211,9 +185,9 @@ pub(super) fn page(s: &Launcher, t: Theme, pane: El, anim: &animation::State) ->
         metric(
             t,
             "索引缓存大小",
-            cache.map(|c| bytes(c.values().sum())),
+            cache.map(|c| bytes(c.drives.values().sum())),
             &cache
-                .map(|c| format!("{} 个 .idx 快照", c.len()))
+                .map(|c| format!("{} 个 .idx 快照", c.files))
                 .unwrap_or_else(|| {
                     if sample.is_some() {
                         "无法读取".into()
@@ -254,7 +228,10 @@ pub(super) fn page(s: &Launcher, t: Theme, pane: El, anim: &animation::State) ->
         let percent = 100. * n as f64 / count.max(1) as f64;
         let size = if drive {
             cache
-                .and_then(|c| c.get(&path.to_string_lossy().get(..1)?.to_ascii_uppercase()))
+                .and_then(|c| {
+                    c.drives
+                        .get(&path.to_string_lossy().get(..1)?.to_ascii_uppercase())
+                })
                 .copied()
                 .map(bytes)
         } else {
@@ -331,25 +308,9 @@ pub(super) fn page(s: &Launcher, t: Theme, pane: El, anim: &animation::State) ->
 mod tests {
     use super::*;
     #[test]
-    fn working_set_counters() {
-        let m = process::memory().unwrap();
-        assert!(m.total_ws > 0 && m.peak_ws >= m.total_ws && m.commit > 0);
-        if let Some(private) = m.private_ws {
-            assert!(private <= m.total_ws);
-        }
-        eprintln!(
-            "pid={} private_ws={:?} total_ws={} peak_ws={} commit={}",
-            std::process::id(),
-            m.private_ws,
-            m.total_ws,
-            m.peak_ws,
-            m.commit
-        );
-    }
-    #[test]
     fn process_rates() {
         let mut before = process::counters();
-        assert!(before.memory.is_some() && before.io.is_some() && before.ticks.is_some());
+        assert!(before.io.is_some() && before.ticks.is_some());
         before.io = Some((1024, 512));
         before.ticks = Some(0);
         let after = Counters {

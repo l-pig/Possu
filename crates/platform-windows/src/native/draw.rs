@@ -2,78 +2,13 @@ use super::*;
 use possu_core::brand::{self, BRAND, CAPTURE_FOCUS, CAPTURE_INK, ON_BRAND};
 const INK: u32 = 0x0f172a;
 const WHITE: u32 = 0xffffff;
-fn bgr(c: u32) -> u32 {
-    (c.swap_bytes() >> 8) & 0xffffff
-}
 pub use possu_capture::properties::area;
-pub(super) unsafe fn shape(dc: HDC, a: Area, r: i32, stroke: u32, width: i32, fill: Option<u32>) {
-    let pen = CreatePen(PS_SOLID, width, bgr(stroke));
-    let brush = fill.map(|c| CreateSolidBrush(bgr(c)));
-    let op = SelectObject(dc, pen);
-    let ob = SelectObject(dc, brush.unwrap_or_else(|| GetStockObject(NULL_BRUSH)));
-    RoundRect(dc, a.l, a.t, a.r, a.b, r * 2, r * 2);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(pen);
-    if let Some(b) = brush {
-        DeleteObject(b);
-    }
-}
-
-unsafe fn label_font(size: i32, bold: bool) -> HFONT {
-    load_font();
-    let (weight, face) = if bold {
-        (700, windows_sys::w!("HarmonyOS Sans SC"))
-    } else {
-        (500, windows_sys::w!("HarmonyOS Sans SC Medium"))
-    };
-    create_font(size, weight, face)
-}
-
-pub(super) unsafe fn create_font(size: i32, weight: i32, face: *const u16) -> HFONT {
-    CreateFontW(
-        -size,
-        0,
-        0,
-        0,
-        weight,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET as _,
-        0,
-        0,
-        ANTIALIASED_QUALITY as _,
-        0,
-        face,
-    )
-}
-// Rasterize the bundled outlines directly. GDI can disable smoothing for small CJK text.
+use possu_capture::raster::shape;
 pub(super) fn label(frame: &mut Surface, a: Area, s: &str, size: i32, color: u32) {
     let center = pt(a.l + a.w() / 2, a.t + a.h() / 2);
     raster::caption(frame, a, center, s, size, false, color);
 }
 
-#[cfg(test)]
-pub(super) unsafe fn label_with_font(dc: HDC, a: Area, s: &str, f: HFONT, color: u32) {
-    let old = SelectObject(dc, f);
-    SetBkMode(dc, TRANSPARENT as _);
-    SetTextColor(dc, bgr(color));
-    let mut r = RECT {
-        left: a.l,
-        top: a.t,
-        right: a.r,
-        bottom: a.b,
-    };
-    DrawTextW(
-        dc,
-        wide(s).as_ptr(),
-        -1,
-        &mut r,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-    );
-    SelectObject(dc, old);
-}
 mod lettering;
 pub(super) use lettering::{text_box, text_metrics};
 mod picker;
@@ -129,7 +64,32 @@ fn anchor(frame: &mut Surface, clip: Area, p: Point, dpi: i32) {
     raster::disc(frame, clip, p, 3.5 * unit, CAPTURE_FOCUS, unit);
 }
 
-pub unsafe fn annotations(
+pub(super) fn step(frame: &mut Surface, sel: Area, m: &Mark, n: usize, selected: bool) {
+    let dpi = m.dpi;
+    let p = m.start;
+    let c = m.color;
+    let w = (m.width * dpi + 48) / 96;
+    if m.has_leader() {
+        raster::arrow(frame, sel, m, w as f32);
+        // The badge and its white rim cover the inner edge of the handle.
+        if selected {
+            anchor(frame, sel, m.arrow_start(), dpi);
+        }
+    }
+    let r = m.radius();
+    raster::disc(frame, sel, p, (r + (2 * dpi + 48) / 96) as f32, WHITE, 0.);
+    raster::disc(frame, sel, p, r as f32, c, 0.);
+    raster::caption(
+        frame,
+        sel,
+        pt(p.x, p.y - dpi / 192),
+        &n.to_string(),
+        dpi / 8,
+        false,
+        WHITE,
+    );
+}
+pub fn annotations(
     frame: &mut Surface,
     sel: Area,
     history: &History,
@@ -137,20 +97,26 @@ pub unsafe fn annotations(
     selected: Option<usize>,
     editing: Option<&text::TextEdit>,
 ) {
-    let dc = frame.dc;
-    let saved = SaveDC(dc);
-    IntersectClipRect(dc, sel.l, sel.t, sel.r, sel.b);
-    let mut n = 0;
+    marks(frame, sel, &history.marks, pending, selected, editing, 0);
+}
+
+// The cached prefix still contributes to the visible numbering.
+pub(super) fn marks(
+    frame: &mut Surface,
+    sel: Area,
+    marks: &[Mark],
+    pending: Option<&Mark>,
+    selected: Option<usize>,
+    editing: Option<&text::TextEdit>,
+    mut n: usize,
+) -> usize {
     let erasing = pending
         .filter(|m| m.tool == Tool::Eraser)
         .map(|m| possu_capture::eraser::Cut::new(m, sel));
-    for (index, m) in history.marks.iter().chain(pending).enumerate() {
+    for (index, m) in marks.iter().chain(pending).enumerate() {
         let a = Area::between(m.start, m.end);
-        let c = m.color;
         let dpi = m.dpi;
         let w = (m.width * dpi + 48) / 96;
-        let p = m.start;
-
         match m.tool {
             Tool::Eraser => continue,
             Tool::Pen | Tool::Highlighter => {
@@ -160,27 +126,11 @@ pub unsafe fn annotations(
             Tool::Arrow => raster::arrow(frame, sel, m, w as f32),
             Tool::Number => {
                 n += 1;
-                if m.has_leader() {
-                    raster::arrow(frame, sel, m, w as f32);
-                    // The badge and its white rim cover the inner edge of the handle.
-                    if selected == Some(index) {
-                        anchor(frame, sel, m.arrow_start(), dpi);
-                    }
-                }
-                let r = m.radius();
-                raster::disc(frame, sel, p, (r + (2 * dpi + 48) / 96) as f32, WHITE, 0.);
-                raster::disc(frame, sel, p, r as f32, c, 0.);
-                raster::caption(
-                    frame,
-                    sel,
-                    pt(p.x, p.y - dpi / 192),
-                    &n.to_string(),
-                    dpi / 8,
-                    false,
-                    WHITE,
-                );
+                step(frame, sel, m, n, selected == Some(index));
             }
-            Tool::Text => lettering::paint(dc, m, editing.filter(|e| e.index == index)),
+            Tool::Text => {
+                raster::lettering::paint_text(frame, sel, m, editing.filter(|e| e.index == index))
+            }
             Tool::Mosaic => {
                 let stride = frame.w as usize;
                 let pixels = frame.pixels();
@@ -209,7 +159,7 @@ pub unsafe fn annotations(
             }
         }
     }
-    RestoreDC(dc, saved);
+    n
 }
 // Stitch dimensions are logical pixels. Keep all selection and export coordinates
 // in device pixels, and use the same metrics for hit testing and rendering.
@@ -224,30 +174,32 @@ const ACTIVE: u32 = brand::CAPTURE_TINT;
 const DARK: u32 = 0x2d3133;
 macro_rules! symbol {
     ($name:literal) => {
-        include_str!(concat!("../../../../assets/material/", $name, ".svg"))
+        possu_core::asset_text!(concat!("assets/material/", $name, ".svg"))
     };
 }
-const ICONS: [&str; 19] = [
-    symbol!("arrow_selector_tool"),
-    symbol!("rectangle"),
-    symbol!("circle"),
-    symbol!("north_east"),
-    symbol!("draw"),
-    symbol!("ink_highlighter"),
-    symbol!("ink_eraser"),
-    symbol!("blur_on"),
-    symbol!("title"),
-    symbol!("looks_one"),
-    symbol!("colorize"),
-    symbol!("straighten"),
-    symbol!("swipe_down"),
-    symbol!("videocam"),
-    symbol!("undo"),
-    symbol!("redo"),
-    symbol!("keep"),
-    symbol!("save"),
-    symbol!("close"),
-];
+static ICONS: std::sync::LazyLock<[&str; 19]> = std::sync::LazyLock::new(|| {
+    [
+        symbol!("arrow_selector_tool"),
+        symbol!("rectangle"),
+        symbol!("circle"),
+        symbol!("north_east"),
+        symbol!("draw"),
+        symbol!("ink_highlighter"),
+        symbol!("ink_eraser"),
+        symbol!("blur_on"),
+        symbol!("title"),
+        symbol!("looks_one"),
+        symbol!("colorize"),
+        symbol!("straighten"),
+        symbol!("swipe_down"),
+        symbol!("videocam"),
+        symbol!("undo"),
+        symbol!("redo"),
+        symbol!("keep"),
+        symbol!("save"),
+        symbol!("close"),
+    ]
+});
 const TIPS: [(&str, &str); 20] = [
     ("选择/移动", "V"),
     ("矩形", "R"),
@@ -270,29 +222,8 @@ const TIPS: [(&str, &str); 20] = [
     ("取消", "Esc"),
     ("复制", "Enter"),
 ];
-// Register the bundled fonts privately for this capture process.
-pub fn load_font() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        for font in [
-            brand::HARMONY_REGULAR,
-            brand::HARMONY_BOLD,
-            brand::HARMONY_MEDIUM,
-        ] {
-            let mut count = 0;
-            unsafe {
-                AddFontMemResourceEx(
-                    font.as_ptr().cast(),
-                    font.len() as _,
-                    null(),
-                    &raw mut count,
-                );
-            }
-        }
-    });
-}
 pub(super) use possu_capture::raster::blend;
-fn symbol(frame: &mut Surface, svg: &str, center: Point, size: i32, color: u32) {
+pub(super) fn symbol(frame: &mut Surface, svg: &str, center: Point, size: i32, color: u32) {
     let Some((_, path)) = svg.split_once(" d=\"") else {
         return;
     };
@@ -519,7 +450,7 @@ pub fn quick(a: Area, e: &Editor) -> Area {
 fn shadow(frame: &mut Surface, a: Area, dy: i32, sigma: i32, shrink: i32) {
     layer_shadow(frame, a, dy, sigma, shrink, 26., 0);
 }
-fn layer_shadow(
+pub(super) fn layer_shadow(
     frame: &mut Surface,
     a: Area,
     dy: i32,
@@ -577,7 +508,7 @@ enum Panel {
     Quick,
     Picker,
 }
-unsafe fn panel(frame: &mut Surface, a: Area, dpi: i32, kind: Panel) {
+fn panel(frame: &mut Surface, a: Area, dpi: i32, kind: Panel) {
     let d = |v: i32| (v * dpi + 48) / 96;
     let (fill, border, r) = match kind {
         Panel::Main => (WHITE, 0xcbd5e1, 8),
@@ -594,8 +525,17 @@ unsafe fn panel(frame: &mut Surface, a: Area, dpi: i32, kind: Panel) {
     let u = d(1).max(1);
     raster::rounded(frame, a, d(r), border, u, fill);
 }
-pub unsafe fn controls(e: &mut Editor) {
-    let dc = e.frame.dc;
+pub(super) fn overlaps_badge(e: &Editor, a: Area) -> bool {
+    a.t < e.state.px(42) && a.l < e.state.sel.l + e.state.px(380)
+}
+pub(super) fn repair_border(e: &mut Editor, a: Area) {
+    let clip = e.state.sel;
+    let pad = e.state.px(6);
+    if a.l < clip.l + pad || a.t < clip.t + pad || a.r > clip.r - pad || a.b > clip.b - pad {
+        border(e);
+    }
+}
+fn border(e: &mut Editor) {
     let dpi = e.state.dpi;
     let d = |v: i32| (v * dpi + 48) / 96;
     let u = d(1);
@@ -603,7 +543,7 @@ pub unsafe fn controls(e: &mut Editor) {
     // The stroke lies inside the crop, even at a monitor edge.
     let inset = u / 2;
     shape(
-        dc,
+        &mut e.frame,
         area(
             a.l + inset,
             a.t + inset,
@@ -617,7 +557,7 @@ pub unsafe fn controls(e: &mut Editor) {
     );
     for p in a.handles() {
         shape(
-            dc,
+            &mut e.frame,
             area(
                 p.x - d(4) + inset,
                 p.y - d(4) + inset,
@@ -630,6 +570,14 @@ pub unsafe fn controls(e: &mut Editor) {
             Some(WHITE),
         );
     }
+}
+
+pub fn controls(e: &mut Editor) {
+    border(e);
+    let dpi = e.state.dpi;
+    let d = |v: i32| (v * dpi + 48) / 96;
+    let u = d(1);
+    let a = e.state.sel;
     let dimensions = format!(
         "{} × {}",
         e.state.logical(a.w()).max(1),
@@ -689,7 +637,7 @@ pub unsafe fn controls(e: &mut Editor) {
             anchor(&mut e.frame, e.state.bounds, m.end, dpi);
         } else if e.state.plain_step() {
             let outline = e.state.step_outline(a);
-            shape(dc, outline, 0, CAPTURE_FOCUS, u, None);
+            shape(&mut e.frame, outline, 0, CAPTURE_FOCUS, u, None);
             for p in e
                 .state
                 .shape_handles(outline)
@@ -731,7 +679,7 @@ pub unsafe fn controls(e: &mut Editor) {
             }
         } else {
             let outline = area(a.l - d(2), a.t - d(2), a.w() + d(4), a.h() + d(4));
-            shape(dc, outline, d(12), CAPTURE_FOCUS, u, None);
+            shape(&mut e.frame, outline, d(12), CAPTURE_FOCUS, u, None);
             for p in outline.handles().into_iter().step_by(2) {
                 raster::disc(&mut e.frame, e.state.bounds, p, d(4) as f32, WHITE, 0.);
                 raster::disc(
@@ -773,7 +721,14 @@ pub unsafe fn controls(e: &mut Editor) {
             m.color,
             0.,
         );
-        shape(dc, cell(33, mid - 8, 1, 16), 0, 0x475569, 1, Some(0x475569));
+        shape(
+            &mut e.frame,
+            cell(33, mid - 8, 1, 16),
+            0,
+            0x475569,
+            1,
+            Some(0x475569),
+        );
         if styled {
             if e.state.plain_step() {
                 let button = add_leader_button(e, pop);
@@ -786,7 +741,14 @@ pub unsafe fn controls(e: &mut Editor) {
                     false,
                     0xcbd5e1,
                 );
-                shape(dc, cell(99, 10, 1, 16), 0, 0x475569, 1, Some(0x475569));
+                shape(
+                    &mut e.frame,
+                    cell(99, 10, 1, 16),
+                    0,
+                    0x475569,
+                    1,
+                    Some(0x475569),
+                );
             } else if matches!(m.tool, Tool::Arrow | Tool::Number) {
                 raster::rounded(
                     &mut e.frame,
@@ -836,7 +798,7 @@ pub unsafe fn controls(e: &mut Editor) {
                 0x64748b,
             );
             shape(
-                dc,
+                &mut e.frame,
                 area(divider, pop.t + d(mid - 5), u, d(10)),
                 0,
                 0xe2e8f0,
@@ -872,7 +834,7 @@ pub unsafe fn controls(e: &mut Editor) {
                 18
             });
         shape(
-            dc,
+            &mut e.frame,
             cell(split, mid - 8, 1, 16),
             0,
             0x475569,
@@ -905,8 +867,7 @@ pub unsafe fn controls(e: &mut Editor) {
     }
     toolbar(e);
 }
-pub(super) unsafe fn toolbar(e: &mut Editor) {
-    let dc = e.frame.dc;
+pub(super) fn toolbar(e: &mut Editor) {
     let dpi = e.state.dpi;
     let d = |v: i32| (v * dpi + 48) / 96;
     let u = d(1);
@@ -972,7 +933,7 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
         );
     }
     for x in [532, 614] {
-        shape(dc, at(x, 11, 1, 18), 0, PANEL, 1, Some(PANEL));
+        shape(&mut e.frame, at(x, 11, 1, 18), 0, PANEL, 1, Some(PANEL));
     }
     layer_shadow(&mut e.frame, at(736, 6, 106, 28), d(1), d(1), 0, 13., 0);
     raster::rounded(&mut e.frame, at(736, 6, 106, 28), d(7), BRAND, 1, BRAND);
@@ -1043,7 +1004,7 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
                 );
             }
             shape(
-                dc,
+                &mut e.frame,
                 cell(if plain { 108 } else { 103 }, 9, 1, 14),
                 0,
                 PANEL,
@@ -1057,7 +1018,7 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
                 let a = cell(x - 10, 6, 20, 20);
                 let active = mark.map_or(e.state.arrow, |m| m.arrow) == style;
                 if active || a.contains(e.state.cursor) {
-                    shape(dc, a, d(4), ACTIVE, 1, Some(ACTIVE));
+                    shape(&mut e.frame, a, d(4), ACTIVE, 1, Some(ACTIVE));
                 }
                 arrow_icon(
                     &mut e.frame,
@@ -1067,7 +1028,14 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
                     if active { CAPTURE_INK } else { MUTED },
                 );
             }
-            shape(dc, cell(ext - 1, 9, 1, 14), 0, PANEL, 1, Some(PANEL));
+            shape(
+                &mut e.frame,
+                cell(ext - 1, 9, 1, 14),
+                0,
+                PANEL,
+                1,
+                Some(PANEL),
+            );
         }
 
         picker::rainbow(e, opts, color);
@@ -1087,7 +1055,7 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
                 let active = width == 2 + i as i32 * 2;
                 if active {
                     shape(
-                        dc,
+                        &mut e.frame,
                         area(x - d(10), y - d(10), d(20), d(20)),
                         d(4),
                         ACTIVE,
@@ -1119,7 +1087,7 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
             raster::disc(&mut e.frame, e.state.bounds, pt(x, y), r as f32, color, 0.);
         }
         shape(
-            dc,
+            &mut e.frame,
             area(opts.l + d(95), opts.t + d(9), u, d(14)),
             0,
             PANEL,
@@ -1147,7 +1115,7 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
             -32
         };
         shadow(&mut e.frame, at(x, y, width, 22), d(4), d(3), u);
-        shape(dc, at(x, y, width, 22), d(4), DARK, 1, Some(DARK));
+        shape(&mut e.frame, at(x, y, width, 22), d(4), DARK, 1, Some(DARK));
         label(
             &mut e.frame,
             at(x + 4, y, width - key.len() as i32 * 7 - 18, 22),
@@ -1161,11 +1129,29 @@ pub(super) unsafe fn toolbar(e: &mut Editor) {
             8 + key.len() as i32 * 7,
             14,
         );
-        shape(dc, k, d(4), 0x56595b, 1, Some(0x56595b));
+        shape(&mut e.frame, k, d(4), 0x56595b, 1, Some(0x56595b));
         label(&mut e.frame, k, key, d(10), WHITE);
     }
 }
-pub unsafe fn loupe(e: &mut Editor) {
+pub(super) enum StepHover {
+    Hidden,
+    Visible(Area, Surface),
+}
+pub(super) fn step_canvas(e: &Editor) -> bool {
+    if e.state.tool != Some(Tool::Number)
+        || e.state.drag.is_some()
+        || !e.state.chosen
+        || e.state.selected.is_some()
+        || e.copied.is_some()
+    {
+        return false;
+    }
+    let (bar, opts) = bars(e);
+    !bar.contains(e.state.cursor) && !opts.contains(e.state.cursor)
+}
+
+pub(super) fn loupe(e: &mut Editor, layer: Option<&mut Layer>) {
+    let cache = layer.filter(|_| step_canvas(e));
     let dpi = e.state.dpi;
     let d = |x: i32| (x * dpi + 48) / 96;
     let p = e.state.sample_point();
@@ -1182,6 +1168,9 @@ pub unsafe fn loupe(e: &mut Editor) {
         } else if a.l - d(144) >= screen.l {
             a.l - d(144)
         } else {
+            if let Some(layer) = cache {
+                layer.hover = Some(StepHover::Hidden);
+            }
             return;
         }
     } else if p.x + d(144) < screen.r {
@@ -1198,33 +1187,50 @@ pub unsafe fn loupe(e: &mut Editor) {
     };
     let y = y.clamp(screen.t, (screen.b - d(163)).max(screen.t));
     let rect = |l, t, w, h| area(x + d(l), y + d(t), d(w), d(h));
-    let dc = e.frame.dc;
+
+    let bounds = rect(0, 0, 120, 163);
+    shadow(&mut e.frame, bounds, d(20), d(12), d(5));
+    shadow(&mut e.frame, bounds, d(8), d(5), d(6));
+    // Cache the background after shadows but before the magnifier. Rounded
+    // corners and grid lines must never blend over the previous sample.
+    if let Some(layer) = cache {
+        layer.hover = Surface::software(bounds.w(), bounds.h()).and_then(|mut image| {
+            image
+                .copy(&mut e.frame, bounds, 0, 0)
+                .then_some(StepHover::Visible(bounds, image))
+        });
+    }
+    loupe_contents(e, bounds);
+}
+
+pub(super) fn loupe_contents(e: &mut Editor, bounds: Area) {
+    let (x, y) = (bounds.l, bounds.t);
+    let dpi = e.state.dpi;
+    let d = |v: i32| (v * dpi + 48) / 96;
+    let rect = |l, t, w, h| area(x + d(l), y + d(t), d(w), d(h));
+    let p = e.state.sample_point();
     let Some(color) = e.source.sample(p) else {
         return;
     };
     let u = d(1);
     let size = d(120);
-    shadow(&mut e.frame, rect(0, 0, 120, 163), d(20), d(12), d(5));
-    shadow(&mut e.frame, rect(0, 0, 120, 163), d(8), d(5), d(6));
-    shape(dc, rect(0, 0, 120, 163), d(8), 0xc3c6d7, u, Some(DARK));
-    let saved = SaveDC(dc);
-    let clip = CreateRoundRectRgn(x + u, y + u, x + size - u, y + size + d(16), d(14), d(14));
-    SelectClipRgn(dc, clip);
-    DeleteObject(clip);
-    StretchBlt(
-        dc,
-        x,
-        y,
-        size,
-        size,
-        e.source.dc,
-        p.x - 6,
-        p.y - 6,
-        12,
-        12,
-        SRCCOPY,
+    shape(
+        &mut e.frame,
+        rect(0, 0, 120, 163),
+        d(8),
+        0xc3c6d7,
+        u,
+        Some(DARK),
     );
-    RestoreDC(dc, saved);
+    possu_capture::scale::magnify(
+        e.source.rgb(),
+        (e.source.w, e.source.h),
+        p,
+        &mut e.frame,
+        area(x, y, size, size),
+        u,
+        d(7),
+    );
     let coords = format!("{},{}", p.x + e.origin.x, p.y + e.origin.y);
     let rgb = format!("{}, {}, {}", color >> 16, color >> 8 & 255, color & 255);
     label(
@@ -1254,11 +1260,11 @@ pub unsafe fn loupe(e: &mut Editor) {
             }
         }
     }
-    shape(dc, rect(55, 55, 11, 11), 0, INK, u, None);
-    shape(dc, rect(56, 56, 9, 9), 0, WHITE, u, None);
+    shape(&mut e.frame, rect(55, 55, 11, 11), 0, INK, u, None);
+    shape(&mut e.frame, rect(56, 56, 9, 9), 0, WHITE, u, None);
 }
 
-unsafe fn brush_options(e: &mut Editor, opts: Area, tool: Tool) {
+fn brush_options(e: &mut Editor, opts: Area, tool: Tool) {
     let settings = e.state.brush_settings();
     let dpi = e.state.dpi;
     let d = |v: i32| (v * dpi + 48) / 96;
@@ -1389,33 +1395,7 @@ fn brush_labels_use_embedded_harmony_without_clipping() {
     }
 }
 
-#[test]
-fn native_fonts_match_bundled_files() {
-    let frame = Surface::new(32, 32).unwrap();
-    for (bold, expected) in [(false, brand::HARMONY_MEDIUM), (true, brand::HARMONY_BOLD)] {
-        unsafe {
-            let font = label_font(16, bold);
-            let old = SelectObject(frame.dc, font);
-            let mut bytes = vec![0u8; expected.len()];
-            let n = GetFontData(
-                frame.dc,
-                0,
-                0,
-                bytes.as_mut_ptr().cast(),
-                bytes.len() as u32,
-            );
-            SelectObject(frame.dc, old);
-            DeleteObject(font);
-            assert_eq!(n as usize, expected.len());
-            assert!(
-                bytes == expected,
-                "unexpected font substitution, bold={bold}"
-            );
-        }
-    }
-}
-
-unsafe fn eraser_options(e: &mut Editor, opts: Area) {
+fn eraser_options(e: &mut Editor, opts: Area) {
     let d = |v| e.state.px(v);
     let cell = |x, y, w, h| area(opts.l + d(x), opts.t + d(y), d(w), d(h));
     let size = e.state.eraser_size;

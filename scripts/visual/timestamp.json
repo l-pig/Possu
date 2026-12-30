@@ -1,0 +1,20 @@
+{"events":[
+ {"type":"check-timestamp","ms":true},
+ {"type":"key","name":"Esc"},
+ {"type":"type","text":"tx:"},
+ {"type":"tap","key":"tx-5"},
+ {"type":"key","name":"Enter"},
+ {"type":"check-timestamp","invalid":true},
+ {"type":"type","text":"1700000000"},
+ {"type":"check-timestamp","ms":false},
+ {"type":"key","name":"Tab"},
+ {"type":"check-timestamp","ms":false,"copied":true},
+ {"type":"type","text":"123"},
+ {"type":"key","name":"Tab"},
+ {"type":"check-timestamp","ms":true,"copied":true},
+ {"type":"key","name":"Esc"},
+ {"type":"type","text":">1700000000 ts"},
+ {"type":"check-timestamp","ms":false},
+ {"type":"key","name":"Enter"},
+ {"type":"check-transform","active":false,"text":""}
+]}

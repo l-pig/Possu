@@ -37,6 +37,15 @@ impl Tool {
         }
     }
 }
+#[derive(Default)]
+struct Progress {
+    count: usize,
+    pressure: f32,
+    alpha: f32,
+    prev: [f32; 3],
+    before: [f32; 3],
+}
+
 impl Mark {
     pub fn start_brush(&mut self, input: Input, flex: u8) {
         self.flex = flex;
@@ -72,15 +81,22 @@ impl Mark {
         }
     }
 
-    fn stamps(&self, mut stamp: impl FnMut(f32, f32, f32)) -> f32 {
+    fn stamps(&self, state: &mut Progress, mut stamp: impl FnMut(f32, f32, f32, bool)) -> f32 {
         let marker = self.tool == Tool::Highlighter;
         let (lo, hi) = self.limits();
         let scale = self.dpi as f32 / 96.;
-        let mut pressure = if marker { 0.45 } else { 0.35 };
-        let mut alpha = 1.;
-        let mut prev = [0.; 3];
-        let mut before = prev;
-        for (i, pt) in self.path.iter().enumerate() {
+        let Progress {
+            count,
+            mut pressure,
+            mut alpha,
+            mut prev,
+            mut before,
+        } = *state;
+        if count == 0 {
+            pressure = if marker { 0.45 } else { 0.35 };
+            alpha = 1.;
+        }
+        for (i, pt) in self.path.iter().enumerate().skip(count) {
             let sample = self.samples.get(i).copied().unwrap_or_default();
             pressure = sample.pressure(marker, self.flex, pressure);
             let w = lo
@@ -96,7 +112,7 @@ impl Mark {
             }
             let cur = [pt.x as f32, pt.y as f32, w * scale];
             if i == 0 {
-                stamp(cur[0], cur[1], cur[2]);
+                stamp(cur[0], cur[1], cur[2], false);
             } else {
                 let mid = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|k| (a[k] + b[k]) * 0.5);
                 let (start, end) = if marker || i == 1 {
@@ -125,7 +141,7 @@ impl Mark {
                             v * v * start[k] + 2. * v * t * prev[k] + t * t * end[k]
                         }
                     };
-                    stamp(interp(0), interp(1), interp(2));
+                    stamp(interp(0), interp(1), interp(2), false);
                 }
                 // Finish the final half-segment so a fast flick reaches the release point.
                 if !marker && i >= 2 && i + 1 == self.path.len() {
@@ -133,19 +149,26 @@ impl Mark {
                     for j in 1..=n {
                         let t = j as f32 / n as f32;
                         let at = |k: usize| end[k] + t * (cur[k] - end[k]);
-                        stamp(at(0), at(1), at(2));
+                        stamp(at(0), at(1), at(2), true);
                     }
                 }
             }
             before = prev;
             prev = cur;
         }
+        *state = Progress {
+            count: self.path.len(),
+            pressure,
+            alpha,
+            prev,
+            before,
+        };
         alpha
     }
     pub fn brush_hit(&self, p: Point) -> bool {
         let mut hit = false;
         let scale = self.dpi as f32 / 96.;
-        self.stamps(|x, y, w| {
+        self.stamps(&mut Progress::default(), |x, y, w, _| {
             if !hit {
                 hit = stamp_distance(self.tool, x - p.x as f32, y - p.y as f32, w, scale)
                     <= 3. * scale;
@@ -210,11 +233,19 @@ impl Mark {
         }
     }
     pub(crate) fn brush_pixels(&self, a: Area, mut pixel: impl FnMut(Point, f32)) -> f32 {
+        self.append_pixels(a, &mut Progress::default(), |p, c, _| pixel(p, c))
+    }
+    fn append_pixels(
+        &self,
+        a: Area,
+        state: &mut Progress,
+        mut pixel: impl FnMut(Point, f32, bool),
+    ) -> f32 {
         let m = self;
         let scale = m.dpi as f32 / 96.;
         let ink = m.tool == Tool::Pen;
         let Area { l, r, t, b } = a;
-        m.stamps(|x, y, w| {
+        m.stamps(state, |x, y, w, tip| {
             let d = w * 0.55 + 1.;
             for row in t.max((y - d).floor() as i32)..b.min((y + d).ceil() as i32) {
                 for col in l.max((x - d).floor() as i32)..r.min((x + d).ceil() as i32) {
@@ -241,7 +272,7 @@ impl Mark {
                         (0.5 - dist).clamp(0., 1.)
                     };
                     if coverage > 0. {
-                        pixel(pt(col, row), coverage);
+                        pixel(pt(col, row), coverage, tip);
                     }
                 }
             }
@@ -315,6 +346,90 @@ pub fn draw_with_cut(
     }
 }
 
+/// One append-only stroke on a stable background. Drop when the stroke ends.
+/// Only the provisional half-segment is undone as the pen changes direction.
+/// Marker opacity depends on the last pressure, so retain coverage and original
+/// RGB for the touched pixels and re-tint them without replaying geometry.
+#[derive(Default)]
+pub struct Preview {
+    progress: Progress,
+    tip: Vec<(usize, u32)>,
+    marker: std::collections::HashMap<usize, (u32, u8)>,
+    marker_bounds: Option<Area>,
+}
+
+impl Preview {
+    pub fn append(&mut self, frame: &mut impl Canvas, clip: Area, m: &Mark) -> Option<Area> {
+        let (stride, height) = frame.dimensions();
+        if self.progress.count >= m.path.len() {
+            return None;
+        }
+        let clip = Area {
+            l: clip.l.max(0),
+            t: clip.t.max(0),
+            r: clip.r.min(stride),
+            b: clip.b.min(height),
+        };
+        let pixels = frame.pixels();
+        let mut bounds = None;
+        let old_alpha = self.progress.alpha;
+        let tint = |base, a: u8, alpha: f32| {
+            multiply(
+                base,
+                over(0xffffff, m.color, (alpha * a as f32).round() as u32),
+            )
+        };
+        let include = |bounds: &mut Option<Area>, p: Point| {
+            let a = bounds.get_or_insert(Area {
+                l: p.x,
+                r: p.x + 1,
+                t: p.y,
+                b: p.y + 1,
+            });
+            a.l = a.l.min(p.x);
+            a.r = a.r.max(p.x + 1);
+            a.t = a.t.min(p.y);
+            a.b = a.b.max(p.y + 1);
+        };
+        for (i, color) in self.tip.drain(..).rev() {
+            pixels[i] = color;
+            include(&mut bounds, pt(i as i32 % stride, i as i32 / stride));
+        }
+        let alpha = m.append_pixels(clip, &mut self.progress, |p, coverage, tip| {
+            include(&mut bounds, p);
+            let i = (p.y * stride + p.x) as usize;
+            if m.tool == Tool::Pen {
+                if tip {
+                    self.tip.push((i, pixels[i]));
+                }
+                pixels[i] = over(pixels[i], m.color, (coverage * 255.).round() as u32);
+            } else {
+                let (base, a) = self.marker.entry(i).or_insert((pixels[i], 0));
+                let increase = ((255 - *a) as f32 * coverage).round() as u8;
+                if increase != 0 {
+                    *a += increase;
+                    pixels[i] = tint(*base, *a, old_alpha);
+                }
+            }
+        });
+        if m.tool == Tool::Highlighter {
+            let damage = bounds;
+            if let Some(old) = self.marker_bounds {
+                include(&mut bounds, pt(old.l, old.t));
+                include(&mut bounds, pt(old.r - 1, old.b - 1));
+            }
+            self.marker_bounds = bounds;
+            if alpha == old_alpha {
+                return damage;
+            }
+            for (&i, &(base, a)) in &self.marker {
+                pixels[i] = tint(base, a, alpha);
+            }
+        }
+        bounds
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +440,45 @@ mod tests {
         }
         fn pixels(&mut self) -> &mut [u32] {
             &mut self.0
+        }
+    }
+    #[test]
+    fn live_brush_matches_full_render_after_every_batch() {
+        let clip = Area {
+            l: 2,
+            t: 3,
+            r: 58,
+            b: 59,
+        };
+        for tool in [Tool::Pen, Tool::Highlighter] {
+            for batch in [1, 4, 13] {
+                let mut preview = Preview::default();
+                let mut live = Frame([0xc8d3da; 4096]);
+                let mut m = Mark::new(tool, pt(13, 18), 0x4599cd, 6);
+                m.start_brush(Input::default(), 10);
+                for step in 0..20 {
+                    for i in step * batch..(step + 1) * batch {
+                        m.brush_to(
+                            pt(i * 19 % 64, i * 43 % 64),
+                            Input {
+                                time_ms: i as u32 * 4,
+                                pressure: Some((i % 9 + 1) as f32 / 10.),
+                                shift: i % 7 == 0,
+                            },
+                        );
+                    }
+                    let old = live.0;
+                    let dirty = preview.append(&mut live, clip, &m);
+                    let mut full = Frame([0xc8d3da; 4096]);
+                    draw(&mut full, clip, &m);
+                    assert!(full.0 == live.0, "{tool:?} batch={batch} step={step}");
+                    for (i, p) in old.iter().enumerate() {
+                        if *p != live.0[i] {
+                            assert!(dirty.unwrap().contains(pt(i as i32 % 64, i as i32 / 64)));
+                        }
+                    }
+                }
+            }
         }
     }
     #[test]
@@ -389,7 +543,7 @@ fn thin_ink_has_no_gaps_on_sparse_input() {
     m.start_brush(input, 10);
     m.brush_to(pt(402, 4), input);
     let mut last = 2.;
-    m.stamps(|x, _, w| {
+    m.stamps(&mut Progress::default(), |x, _, w, _| {
         assert!(x - last <= w + 0.01);
         last = x;
     });

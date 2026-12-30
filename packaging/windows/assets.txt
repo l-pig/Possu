@@ -1,0 +1,17 @@
+# Repository source | path relative to the installation directory
+assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf|fonts/HarmonyOS_Sans_SC_Regular.ttf
+assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf|fonts/HarmonyOS_Sans_SC_Medium.ttf
+assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf|fonts/HarmonyOS_Sans_SC_Bold.ttf
+assets/fonts/Inter-Regular.ttf|fonts/Inter-Regular.ttf
+assets/fonts/Inter-SemiBold.ttf|fonts/Inter-SemiBold.ttf
+assets/fonts/JetBrainsMono-Medium.ttf|fonts/JetBrainsMono-Medium.ttf
+assets/fonts/harmonyos-sans/LICENSE.txt|licenses/HarmonyOS-Sans.txt
+assets/fonts/Inter-LICENSE.txt|licenses/Inter.txt
+assets/fonts/JetBrainsMono-LICENSE.txt|licenses/JetBrainsMono.txt
+assets/material/LICENSE|licenses/Material-Symbols.txt
+assets/possu.png|resources/icons/possu.png
+assets/possu.ico|resources/icons/possu.ico
+assets/tray.rgba|resources/icons/tray.rgba
+assets/capture-cursors.bin|resources/cursors/capture-cursors.bin
+crates/plugins/src/eurofxref-daily.xml|resources/rates/eurofxref-daily.xml
+assets/material/*.svg|resources/material/*.svg

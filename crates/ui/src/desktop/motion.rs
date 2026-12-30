@@ -7,7 +7,9 @@ use std::time::Duration;
 enum Page {
     Search(usize, usize),
     Preview,
+    Browser,
     Clips,
+    Transform,
     Settings(usize),
 }
 
@@ -106,7 +108,7 @@ pub(super) struct Row {
     alpha: f32,
     pub zoom: f32,
     pub fill: f32,
-    marker: f32,
+    pub marker: f32,
     cue: f32,
 }
 
@@ -127,6 +129,16 @@ impl Row {
         marker: 1.,
         cue: 1.,
     };
+
+    // Tools share the selection transition but have fixed icon sizes at both endpoints.
+    pub fn transient(self) -> Self {
+        Self {
+            scale: self.scale / lerp(Self::OFF.scale, Self::ON.scale, self.zoom),
+            zoom: 4. * self.zoom * (1. - self.zoom),
+            alpha: 1.,
+            ..self
+        }
+    }
 
     // Keep layout and scroll positions stable while scaling the clickable row.
     pub fn frame(self, item: El, width: f32, height: f32, p: f32, offset: f32) -> El {
@@ -187,11 +199,15 @@ impl Motion {
         self.pill
     }
 
-    pub fn item(&self, pos: usize, preview: bool, height: f32, item: El) -> El {
+    pub fn item(&self, pos: usize, s: &Launcher, height: f32, item: El) -> El {
         let r = self.row(pos);
-        // Match the two fixed native viewports, minus 16 px of inset on both sides.
+        // Exclude the window border and 16 px of list inset on both sides.
         // CPUI scales fixed children. A fill child would shift without widening.
-        let width = if preview { 393. } else { 678. } - 32.;
+        let width = if s.preview {
+            393.
+        } else {
+            s.page_size().0 - 2.
+        } - 32.;
         // Cap the stagger at the first viewport, so a long list remains scrollable.
         let p = if self.tabs {
             let elapsed = self.ms - 165. - 45. * pos.min(7) as f32;
@@ -303,8 +319,12 @@ impl Motion {
         let now = ui.elapsed();
         let page = if let Some(i) = s.settings {
             Page::Settings(i)
+        } else if s.transform.is_some() {
+            Page::Transform
         } else if s.clips.active {
             Page::Clips
+        } else if s.browser.is_some() {
+            Page::Browser
         } else if s.preview {
             Page::Preview
         } else {
@@ -313,6 +333,7 @@ impl Motion {
         let (width, height) = s.page_size();
         let top = match page {
             Page::Settings(_) => 0.,
+            Page::Browser => 59.,
             Page::Preview => 51.,
             _ => 57.,
         };
@@ -347,10 +368,10 @@ impl Motion {
             self.entered = now;
             self.list = None;
         }
-        let (list, selected) = if page == Page::Clips {
-            s.clips.motion_state()
-        } else {
-            ((s.seq, s.command_count()), s.selected)
+        let (list, selected) = match page {
+            Page::Clips => s.clips.motion_state(),
+            Page::Transform => s.transform.as_ref().unwrap().motion_state(),
+            _ => ((s.seq, s.command_count()), s.selected),
         };
         if self.list != Some(list) && !changed {
             self.tabs = false;
@@ -519,5 +540,29 @@ impl Motion {
             self.fast = false;
         }
         moving
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Row;
+
+    #[test]
+    fn tool_icons_return_to_design_size_in_both_states() {
+        for state in [Row::OFF, Row::ON] {
+            let row = state.transient();
+            assert_eq!(row.scale, 1.);
+            assert_eq!(row.zoom, 0.);
+            assert_eq!(row.alpha, 1.);
+        }
+        assert!(
+            Row {
+                zoom: 0.5,
+                ..Row::OFF
+            }
+            .transient()
+            .zoom
+                > 0.
+        );
     }
 }

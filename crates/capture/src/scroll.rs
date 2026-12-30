@@ -2,6 +2,8 @@
 //! whole document, and splice inside its overlap to avoid repeating fixed bars.
 use std::collections::HashMap;
 mod rail;
+mod target;
+pub use target::{Hit, Target};
 
 const MAX_PIXELS: usize = 40_000_000;
 const MAX_HEIGHT: usize = 32_000;

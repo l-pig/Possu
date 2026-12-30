@@ -3,6 +3,7 @@
 //! run hands these responsibilities to a fresh copy of the same executable.
 use super::*;
 use integration::Action;
+use possu_platform::clipboard::{self as history, Item};
 use possu_platform::standby::{self as platform, Signal};
 use std::{
     collections::HashSet,
@@ -16,6 +17,7 @@ const IDLE: Duration = Duration::from_secs(6);
 pub(super) struct Session {
     pub pins: HashSet<PathBuf>,
     pub clips: HashSet<String>,
+    entries: Vec<Item>,
     pub query: String,
     pub tab: usize,
 }
@@ -46,9 +48,7 @@ impl Session {
         for p in &self.pins {
             put(&mut out, &platform::encode_path(p));
         }
-        for id in &self.clips {
-            put(&mut out, id.as_bytes());
-        }
+        history::encode_entries(&mut out, &self.entries, &self.clips);
         out
     }
     fn decode(mut input: &[u8]) -> io::Result<Self> {
@@ -63,15 +63,9 @@ impl Session {
         for _ in 0..number(&mut input)? {
             pins.insert(platform::decode_path(take(&mut input)?)?);
         }
-        let mut clips = HashSet::new();
-        while !input.is_empty() {
-            clips.insert(
-                std::str::from_utf8(take(&mut input)?)
-                    .map_err(|_| invalid())?
-                    .to_owned(),
-            );
-        }
+        let (entries, clips) = history::decode_entries(input)?;
         Ok(Self {
+            entries,
             query,
             tab,
             pins,
@@ -91,11 +85,14 @@ pub(super) enum Wake {
 }
 
 pub(super) fn wait(
-    event: &possu_platform::instance::WakeEvent,
+    endpoint: &cpui_desktop::SingleInstance,
     prefs: &settings::Preferences,
+    handle: &AppHandle,
 ) -> Wake {
     // Release the standby registrations before mounting the main window.
-    let wake = cpui::Waker::new(platform::waker());
+    let pump = platform::Pump::default();
+    let wake = cpui::Waker::new(pump.waker());
+    endpoint.wake_with(handle.standby_waker(wake.clone()));
     let Ok(mut keys) = integration::Keys::new(wake.clone()) else {
         return Wake::Search;
     };
@@ -121,18 +118,22 @@ pub(super) fn wait(
         None
     };
     loop {
-        match platform::next(event) {
-            Signal::Instance => return Wake::Search,
+        match instance::requested(endpoint) {
+            instance::Request::Stop => return Wake::Quit,
+            instance::Request::Show => return Wake::Search,
+            instance::Request::None => {}
+        }
+        match pump.wait() {
             Signal::Quit => return Wake::Quit,
             Signal::Action => {
                 for action in integration::actions(Some(&keys), &bindings, tray.as_ref()) {
                     match action {
                         Action::Search => return Wake::Search,
-                        Action::Clipboard => {
+                        Action::Command(crate::commands::Command::Clipboard) => {
                             return Wake::Clipboard(possu_platform::clipboard::paste_target());
                         }
-                        Action::Screenshot => {
-                            if !system::screen_clip(system::CaptureMode::Screenshot) {
+                        Action::Command(tool) => {
+                            if !system::screen_clip(tool) {
                                 return Wake::Search;
                             }
                         }
@@ -156,15 +157,12 @@ pub(super) fn wait(
 pub(super) fn incoming() -> bool {
     std::env::args_os().any(|arg| arg == HANDOFF)
 }
-const LIMIT: usize = 8 * 1024 * 1024;
+// File paths may expand to twice their in-memory byte count in UTF-16.
+const LIMIT: usize = 8 * 1024 * 1024 + 2 * history::MAX_BYTES;
 // The anonymous pipes carry session data only. Never put user paths,
 // clipboard contents or search terms in arguments, logs or temporary files.
-pub(super) fn receive() -> io::Result<(possu_platform::instance::WakeEvent, Session)> {
+pub(super) fn receive() -> io::Result<(std::fs::File, Session)> {
     let mut input = io::stdin().lock();
-    let mut pid = [0; 4];
-    input.read_exact(&mut pid)?;
-    let parent = platform::parent(u32::from_le_bytes(pid))?;
-    let event = instance::join()?;
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
     let n = u32::from_le_bytes(size) as usize;
@@ -173,15 +171,15 @@ pub(super) fn receive() -> io::Result<(possu_platform::instance::WakeEvent, Sess
     }
     let mut data = vec![0; n];
     input.read_exact(&mut data)?;
-    let session = Session::decode(&data)?;
+    let mut session = Session::decode(&data)?;
+    drop(data);
+    let transition = instance::transition()?;
     io::stdout().write_all(b"ready\n")?;
     io::stdout().flush()?;
-    let mut commit = [0];
-    input.read_exact(&mut commit)?;
-    if commit != [1] || !platform::exited(&parent) {
-        return Err(invalid());
-    }
-    Ok((event, session))
+    drop(input);
+    possu_platform::handoff::wait(io::stdin())?;
+    history::restore(std::mem::take(&mut session.entries));
+    Ok((transition, session))
 }
 fn prepare(session: Session) -> io::Result<std::process::ChildStdin> {
     let data = session.encode();
@@ -195,7 +193,6 @@ fn prepare(session: Session) -> io::Result<std::process::ChildStdin> {
         .stderr(Stdio::null())
         .spawn()?;
     let mut pipe = child.stdin.take().ok_or_else(invalid)?;
-    pipe.write_all(&std::process::id().to_le_bytes())?;
     pipe.write_all(&(data.len() as u32).to_le_bytes())?;
     pipe.write_all(&data)?;
     let mut ready = [0; 6];
@@ -211,7 +208,12 @@ fn prepare(session: Session) -> io::Result<std::process::ChildStdin> {
 }
 impl Launcher {
     pub(super) fn schedule_standby(&mut self) {
-        if !self.low_memory || !self.prefs.low_memory || !self.prefs.standby || crate::visual() {
+        if self.instance.is_none()
+            || !self.low_memory
+            || !self.prefs.low_memory
+            || !self.prefs.standby
+            || crate::visual()
+        {
             return;
         }
         let epoch = self.hide_epoch;
@@ -232,15 +234,20 @@ impl Launcher {
                     ..Default::default()
                 };
                 if s.prefs.keep_query && !s.clips.active {
-                    session.query = s.query.text.clone();
+                    if s.transform.is_none() {
+                        session.query = s.query.text.clone();
+                    }
                     session.tab = s.tab;
                 }
                 let h = s.handle.clone();
                 thread::spawn(move || {
-                    if let Ok(mut pipe) = prepare(session) {
+                    session.entries = history::snapshot();
+                    if let Ok(pipe) = prepare(session) {
                         h.update(move |s, _| {
                             // A show during process startup cancels the handoff by closing stdin.
-                            if s.hide_epoch == epoch && pipe.write_all(&[1]).is_ok() {
+                            if s.hide_epoch == epoch
+                                && possu_platform::handoff::commit(pipe).is_ok()
+                            {
                                 s.handle.quit();
                             }
                         });
@@ -253,6 +260,7 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use history::Content;
     #[test]
     fn session_roundtrip() {
         let mut session = Session {
@@ -263,9 +271,29 @@ mod tests {
         session
             .pins
             .insert(platform::decode_path(&[65, 0, 0, 0xd8, 66, 0]).unwrap());
-        session.clips.insert("id".into());
+        session.clips.insert("1".into());
+        for (i, content) in [
+            Content::Text("测试".into()),
+            Content::image(1, 1, vec![1, 2, 3, 4]).unwrap(),
+            Content::Files(session.pins.iter().cloned().collect()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            session.entries.push(Item {
+                id: i.to_string(),
+                time: "10:00".into(),
+                source: "Possu".into(),
+                content,
+            });
+        }
         let bytes = session.encode();
         let copy = Session::decode(&bytes).unwrap();
+        assert_eq!(copy.entries.len(), 3);
+        for (a, b) in session.entries.iter().zip(&copy.entries) {
+            assert!(a.content == b.content);
+            assert_eq!(a.id, b.id);
+        }
         assert_eq!(session.pins, copy.pins);
         assert_eq!(session.clips, copy.clips);
         assert_eq!(session.query, copy.query);

@@ -1,12 +1,16 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use possu_capture::model::*;
-use std::ptr::{null, null_mut};
-use windows_sys::Win32::{
-    Foundation::*,
-    Graphics::Gdi::*,
-    System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
-    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
-};
+use possu_capture::overlay::KeyCode;
+use possu_capture::screen::{Desktop, Display, Region, nearest};
+use possu_capture::window::SnapWindow;
+#[cfg(test)]
+use std::ptr::null_mut;
+#[cfg(test)]
+use windows_sys::Win32::Foundation::*;
+#[cfg(test)]
+use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+#[cfg(test)]
+use {std::ptr::null, windows_sys::Win32::System::LibraryLoader::GetModuleHandleW};
 mod cursor;
 mod record;
 mod ruler;
@@ -20,12 +24,13 @@ use ruler::Ruler;
 const RULER_BUTTON: usize = SAMPLER_BUTTON + 1;
 use sampler::Sampler;
 const SAMPLER_BUTTON: usize = TOOLS.len() + 1;
-const SAMPLE_TIMER: usize = 88;
+
 mod properties;
 mod text;
 use properties::Field;
 mod surface;
 use surface::Surface;
+#[cfg(test)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -56,8 +61,20 @@ const ACTIONS: [Action; 6] = [
 ];
 
 use possu_capture::editor::{Drag, PointerAction, State};
+// Unadorned crop through the first `count` marks. Editing an existing
+// badge keeps later marks above it, including opaque redactions.
+struct Layer {
+    hover: Option<draw::StepHover>,
+    image: Surface,
+    crop: Area,
+    count: usize,
+    steps: usize,
+}
 struct Editor {
-    pointer: Option<cursor::Snapshot>,
+    instance: Option<cpui_desktop::SingleInstance>,
+    ctrl: bool,
+    warp: Option<Point>,
+    pointer: Option<possu_capture::raster::PointerImage>,
     show_pointer: bool,
     ruler: Option<Ruler>,
     sampler: Option<Sampler>,
@@ -66,49 +83,27 @@ struct Editor {
     state: State,
     input: possu_capture::brush::Input,
     origin: Point,
+    monitors: Vec<Display>,
     source: Surface,
     dim: Vec<u32>,
     frame: Surface,
-    windows: Vec<(HWND, Area)>,
+    windows: Vec<SnapWindow>,
 }
-unsafe extern "system" fn collect(hwnd: HWND, param: LPARAM) -> i32 {
-    if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
-        let mut r = RECT::default();
-        if GetWindowRect(hwnd, &mut r) != 0 && r.right > r.left && r.bottom > r.top {
-            let list = &mut *(param as *mut Vec<(HWND, Area)>);
-            list.push((
-                hwnd,
-                Area {
-                    l: r.left,
-                    t: r.top,
-                    r: r.right,
-                    b: r.bottom,
-                },
-            ));
-        }
-    }
-    1
-}
-fn down(v: u16) -> bool {
-    unsafe { GetKeyState(v as i32) < 0 }
-}
-fn screen_point(p: Point, origin: Point) -> POINT {
-    POINT {
+fn screen_point(p: Point, origin: Point) -> Point {
+    Point {
         x: p.x + origin.x,
         y: p.y + origin.y,
     }
 }
 impl Editor {
-    unsafe fn create(
-        origin: Point,
-        mut source: Surface,
-        windows: Vec<(HWND, Area)>,
-    ) -> Option<Self> {
-        draw::load_font();
+    fn create(origin: Point, mut source: Surface, windows: Vec<SnapWindow>) -> Option<Self> {
         let (w, h) = (source.w, source.h);
         let dim = possu_capture::pixels::Image::of(&mut source)?.dimmed()?;
         let bounds = area(0, 0, w, h);
         Some(Self {
+            instance: None,
+            ctrl: false,
+            warp: None,
             pointer: None,
             show_pointer: false,
             ruler: None,
@@ -118,75 +113,38 @@ impl Editor {
             state: State::new(bounds),
             input: Default::default(),
             origin,
+            monitors: Vec::new(),
             source,
             dim,
-            frame: Surface::new(w, h)?,
+            frame: Surface::software(w, h)?,
             windows,
         })
     }
-    unsafe fn capture() -> Option<Self> {
-        let origin = pt(
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-        );
-        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        let src = Surface::new(w, h)?;
-        let mut windows: Vec<(HWND, Area)> = vec![];
-        EnumWindows(Some(collect), (&mut windows as *mut Vec<(HWND, Area)>) as _);
-        let dc = GetDC(null_mut());
-        if dc.is_null() {
-            return None;
-        }
-        let pointer = cursor::Snapshot::capture(origin);
-        let ok = BitBlt(
-            src.dc,
-            0,
-            0,
-            w,
-            h,
-            dc,
-            origin.x,
-            origin.y,
-            SRCCOPY | CAPTUREBLT,
-        );
-        ReleaseDC(null_mut(), dc);
-        if ok == 0 {
-            return None;
-        }
-        let mut e = Self::create(origin, src, windows)?;
-        e.pointer = pointer;
-        e.state.dpi = GetDpiForSystem().max(96) as i32;
+    fn capture() -> Option<Self> {
+        let desktop = Desktop::open()?;
+        let bounds = desktop.bounds();
+        let origin = pt(bounds.l, bounds.t);
+        let mut src = Surface::software(bounds.w(), bounds.h())?;
+        let mut e = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new().spawn_scoped(scope, backend::snap::snapshot);
+            let pointer = cursor::capture(origin);
+            if !desktop.region(bounds)?.read(&mut src) {
+                return None;
+            }
+            let mut e = Self::create(origin, src, Vec::new())?;
+            e.pointer = pointer;
+            e.windows = match worker {
+                Ok(task) => task.join().unwrap_or_default(),
+                Err(_) => backend::snap::snapshot(),
+            };
+            Some(e)
+        })?;
+        e.monitors = desktop.local_monitors();
+        e.state.dpi = nearest(desktop.displays(), pt(0, 0))?.dpi;
         Some(e)
     }
-    #[cfg(test)]
-    fn monitor_at(&self, _: Point) -> Area {
-        self.state.bounds
-    }
-
-    #[cfg(not(test))]
     fn monitor_at(&self, p: Point) -> Area {
-        unsafe {
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as _,
-                ..Default::default()
-            };
-            let monitor = MonitorFromPoint(screen_point(p, self.origin), MONITOR_DEFAULTTONEAREST);
-            if GetMonitorInfoW(monitor, &mut info) == 0 {
-                return self.state.bounds;
-            }
-            let r = info.rcMonitor;
-            let a = area(
-                r.left - self.origin.x,
-                r.top - self.origin.y,
-                r.right - r.left,
-                r.bottom - r.top,
-            );
-            Area::between(
-                self.state.bounds.clamp(pt(a.l, a.t)),
-                self.state.bounds.clamp(pt(a.r, a.b)),
-            )
-        }
+        nearest(&self.monitors, p).map_or(self.state.bounds, |m| m.rect)
     }
     fn monitor(&self) -> Area {
         self.monitor_at(pt(self.state.sel.r - 1, self.state.sel.b - 1))
@@ -194,53 +152,19 @@ impl Editor {
     fn cursor_monitor(&self) -> Area {
         self.monitor_at(self.state.cursor)
     }
+    fn snap_window(&self, cursor: Point) -> Option<(&SnapWindow, Point)> {
+        SnapWindow::at(&self.windows, cursor, self.origin)
+    }
     fn hover(&mut self) {
-        let p = screen_point(self.state.cursor, self.origin);
         self.state.sel = self
-            .windows
-            .iter()
-            .find(|(_, a)| a.contains(pt(p.x, p.y)))
-            .map(|&(mut parent, mut a)| {
-                // Descend through native controls without sending messages to other processes.
-                for _ in 0..16 {
-                    let mut local = p;
-                    let mut r = RECT::default();
-                    unsafe {
-                        if parent.is_null() || ScreenToClient(parent, &mut local) == 0 {
-                            break;
-                        }
-                        let child = ChildWindowFromPointEx(
-                            parent,
-                            local,
-                            CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT,
-                        );
-                        if child.is_null() || child == parent || GetWindowRect(child, &mut r) == 0 {
-                            break;
-                        }
-                        parent = child;
-                    }
-                    let clipped = Area {
-                        l: a.l.max(r.left),
-                        t: a.t.max(r.top),
-                        r: a.r.min(r.right),
-                        b: a.b.min(r.bottom),
-                    };
-                    if !clipped.contains(pt(p.x, p.y)) {
-                        break;
-                    }
-                    a = clipped;
-                }
-
-                let local = |x: i32, y: i32| {
-                    self.state
-                        .bounds
-                        .clamp(pt(x - self.origin.x, y - self.origin.y))
-                };
-                Area::between(local(a.l, a.t), local(a.r, a.b))
-            })
+            .snap_window(self.state.cursor)
+            .map(|(window, point)| window.selection(point, self.origin, self.state.bounds))
             .unwrap_or_else(|| self.cursor_monitor());
     }
-    unsafe fn render(&mut self, chrome: bool) -> bool {
+    fn render(&mut self, chrome: bool) -> bool {
+        self.render_scene(chrome, None)
+    }
+    fn render_scene(&mut self, chrome: bool, mut cache: Option<&mut Option<Layer>>) -> bool {
         let a = self.state.sel;
         #[cfg(not(test))]
         if chrome && self.state.drag.is_none() {
@@ -251,13 +175,9 @@ impl Editor {
             } else {
                 self.state.toolbar.unwrap_or(pt(a.r - 1, a.b - 1))
             };
-            let monitor =
-                MonitorFromPoint(screen_point(anchor, self.origin), MONITOR_DEFAULTTONEAREST);
-            let mut x = 0;
-            let mut y = 0;
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) == 0 {
-                let available = self.monitor_at(anchor).w().saturating_mul(96) / draw::BAR_WIDTH;
-                self.state.dpi = (x as i32).clamp(96, available.clamp(96, 768));
+            if let Some(display) = nearest(&self.monitors, anchor) {
+                let available = display.rect.w().saturating_mul(96) / draw::BAR_WIDTH;
+                self.state.dpi = display.dpi.min(available.clamp(96, 768));
             }
         }
         if chrome && (self.sampler.is_some() || self.ruler.is_some()) {
@@ -277,26 +197,97 @@ impl Editor {
             }
             return true;
         }
+        let crop = area(0, 0, a.w(), a.h());
         if chrome {
-            self.frame.pixels().copy_from_slice(&self.dim);
+            // The crop will be overwritten. Only restore the dimmed margins.
+            let w = self.frame.w as usize;
+            let pixels = self.frame.pixels();
+            if a.l >= 0
+                && a.t >= 0
+                && a.r <= w as i32
+                && a.b <= self.source.h
+                && a.w() > 0
+                && a.h() > 0
+            {
+                let top = a.t as usize * w;
+                let bottom = a.b as usize * w;
+                pixels[..top].copy_from_slice(&self.dim[..top]);
+                pixels[bottom..].copy_from_slice(&self.dim[bottom..]);
+                for (row, dim) in pixels[top..bottom]
+                    .chunks_exact_mut(w)
+                    .zip(self.dim[top..bottom].chunks_exact(w))
+                {
+                    row[..a.l as usize].copy_from_slice(&dim[..a.l as usize]);
+                    row[a.r as usize..].copy_from_slice(&dim[a.r as usize..]);
+                }
+            } else {
+                pixels.copy_from_slice(&self.dim);
+            }
         }
-        if a.w() > 0 && a.h() > 0 && !self.frame.copy(&mut self.source, a, a.l, a.t) {
-            return false;
-        }
-        // Draw before annotations so redactions remain effective.
-        if self.show_pointer
-            && let Some(pointer) = &self.pointer
-        {
-            pointer.draw(&mut self.frame, a);
-        }
+        let marks = &self.state.history.marks;
         let selected = if chrome { self.state.editable() } else { None };
-        draw::annotations(
+        let split = if cache.is_some() {
+            self.state
+                .selected
+                .filter(|&i| marks[i].tool == Tool::Number)
+                .unwrap_or(marks.len())
+        } else {
+            0
+        };
+        let mut steps = None;
+        if let Some(layer) = cache.as_deref_mut().and_then(Option::as_mut)
+            && layer.crop == a
+            && layer.count <= split
+            && self.frame.copy(&mut layer.image, crop, a.l, a.t)
+        {
+            // A click or release can append a step without a preview frame.
+            if layer.count < split {
+                layer.steps = draw::marks(
+                    &mut self.frame,
+                    a,
+                    &marks[layer.count..split],
+                    None,
+                    None,
+                    None,
+                    layer.steps,
+                );
+                layer.count = split;
+                layer.image.copy(&mut self.frame, a, 0, 0);
+            }
+            steps = Some(layer.steps);
+        }
+        if steps.is_none() {
+            if a.w() > 0 && a.h() > 0 && !self.frame.copy(&mut self.source, a, a.l, a.t) {
+                return false;
+            }
+            // Draw before annotations so redactions remain effective.
+            if self.show_pointer
+                && let Some(pointer) = &self.pointer
+            {
+                pointer.draw(&mut self.frame, a);
+            }
+            if let Some(slot) = cache.as_deref_mut() {
+                let n = draw::marks(&mut self.frame, a, &marks[..split], None, None, None, 0);
+                steps = Some(n);
+                *slot = Surface::software(a.w(), a.h()).and_then(|mut image| {
+                    image.copy(&mut self.frame, a, 0, 0).then_some(Layer {
+                        hover: None,
+                        image,
+                        crop: a,
+                        count: split,
+                        steps: n,
+                    })
+                });
+            }
+        }
+        draw::marks(
             &mut self.frame,
             a,
-            &self.state.history,
+            &marks[split..],
             self.state.pending.as_ref(),
-            selected,
+            selected.and_then(|i| i.checked_sub(split)),
             self.state.text.as_ref(),
+            steps.unwrap_or(0),
         );
         if chrome {
             draw::controls(self);
@@ -304,7 +295,7 @@ impl Editor {
                 || !self.state.chosen
                 || matches!(self.state.drag, Some(Drag::New(_) | Drag::Resize(..)))
             {
-                draw::loupe(self)
+                draw::loupe(self, cache.and_then(Option::as_mut))
             }
             draw::properties(self);
             if let Some(color) = self.copied {
@@ -319,12 +310,12 @@ impl Editor {
         }
         true
     }
-    unsafe fn output(&mut self) -> Option<Surface> {
+    fn output(&mut self) -> Option<Surface> {
         self.state.finish();
         if !self.render(false) {
             return None;
         }
-        let mut image = Surface::new(self.state.sel.w(), self.state.sel.h())?;
+        let mut image = Surface::software(self.state.sel.w(), self.state.sel.h())?;
         image
             .copy(&mut self.frame, self.state.sel, 0, 0)
             .then_some(image)
@@ -344,7 +335,7 @@ impl Editor {
     }
     fn mark_bounds(&self, m: &Mark) -> Area {
         if m.tool == Tool::Text {
-            draw::text_metrics(self.frame.dc, m).bounds
+            draw::text_metrics(m).bounds
         } else {
             m.bounds()
         }
@@ -375,7 +366,7 @@ impl Editor {
         }
         if self.sampler.is_some() {
             if !self.sampler_bar() {
-                return self.confirm_sample(down(VK_SHIFT));
+                return self.confirm_sample(self.input.shift);
             }
             self.sampler = None;
             let x = self.state.logical(self.state.cursor.x - bars(self).0.l);
@@ -565,7 +556,7 @@ impl Editor {
                 }
                 if self.state.typing() {
                     if draw::text_box(a, self.state.dpi).contains(p) {
-                        self.text_pointer(p.x, down(VK_SHIFT), double);
+                        self.text_pointer(p.x, self.input.shift, double);
                         self.state.drag = Some(Drag::Text);
                     } else {
                         self.state.finish_text(true);
@@ -690,41 +681,49 @@ impl Editor {
             _ => {}
         }
     }
-    fn key(&mut self, k: u16) -> Option<Action> {
+    fn key(&mut self, k: KeyCode) -> Option<Action> {
+        let k = match k {
+            KeyCode::NumpadEnter => KeyCode::Enter,
+            key => key,
+        };
         if self.ruler.is_some() {
-            return self.ruler_key(k, down(VK_CONTROL), down(VK_SHIFT));
+            return self.ruler_key(k, self.ctrl, self.input.shift);
         }
         if self.sampler.is_some() {
-            return self.sample_key(k, down(VK_SHIFT));
+            return self.sample_key(k, self.input.shift);
         }
         if self.state.edit.is_some() {
             self.edit_key(k);
             return None;
         }
         if self.state.typing()
-            && k != VK_F3
-            && !(down(VK_CONTROL) && matches!(k, VK_S | VK_T | VK_Z | VK_Y))
+            && k != KeyCode::F3
+            && !(self.ctrl
+                && matches!(
+                    k,
+                    KeyCode::KeyS | KeyCode::KeyT | KeyCode::KeyZ | KeyCode::KeyY
+                ))
         {
             self.text_key(k);
             return None;
         }
-        if k == VK_ESCAPE {
+        if k == KeyCode::Escape {
             return Some(Action::Cancel);
         }
         if self.state.drag.is_some() {
             return None;
         }
-        if down(VK_CONTROL) {
-            return match k as u8 {
-                b'Z' => Some(Action::Undo),
-                b'Y' => Some(Action::Redo),
-                b'T' => Some(Action::Pin),
-                b'S' => Some(Action::Save),
-                b'C' => Some(Action::Copy),
+        if self.ctrl {
+            return match k {
+                KeyCode::KeyZ => Some(Action::Undo),
+                KeyCode::KeyY => Some(Action::Redo),
+                KeyCode::KeyT => Some(Action::Pin),
+                KeyCode::KeyS => Some(Action::Save),
+                KeyCode::KeyC => Some(Action::Copy),
                 _ => None,
             };
         }
-        if k == VK_RETURN {
+        if k == KeyCode::Enter {
             if let Some(i) = self.state.selected
                 && self.state.history.marks[i].tool == Tool::Text
             {
@@ -733,51 +732,50 @@ impl Editor {
             }
             return Some(Action::Copy);
         }
-        if k == VK_F3 {
+        if k == KeyCode::F3 {
             return Some(Action::Pin);
         }
-        if k == b'C' as u16 {
+        if k == KeyCode::KeyC {
             return Some(Action::Color);
         }
         if !self.state.chosen {
             return None;
         }
-        if k == VK_G {
+        if k == KeyCode::KeyG {
             return Some(Action::Record);
         }
-        if k == VK_L {
+        if k == KeyCode::KeyL {
             return Some(Action::Scroll);
         }
-        if k == VK_D {
+        if k == KeyCode::KeyD {
             self.ruler = Some(Ruler::default());
             return None;
         }
-        if k == VK_I {
+        if k == KeyCode::KeyI {
             self.sampler = Some(Sampler::Editor);
             return None;
         }
-        if k == VK_DELETE || k == VK_BACK {
+        if k == KeyCode::Delete || k == KeyCode::Backspace {
             self.state.delete_selected();
             return None;
         }
-        if k == b'V' as u16 {
+        if k == KeyCode::KeyV {
             self.state.tool = None;
             return None;
         }
-        let k = if k == b'B' as u16 { b'P' as u16 } else { k };
-        if let Some(i) = KEYS.iter().position(|&v| v as u16 == k) {
+        if let Some(tool) = possu_capture::keyboard::tool(k) {
             self.state.selected = None;
-            self.state.tool = Some(TOOLS[i]);
+            self.state.tool = Some(tool);
             return None;
         }
         let delta = match k {
-            VK_LEFT => pt(-1, 0),
-            VK_RIGHT => pt(1, 0),
-            VK_UP => pt(0, -1),
-            VK_DOWN => pt(0, 1),
+            KeyCode::ArrowLeft => pt(-1, 0),
+            KeyCode::ArrowRight => pt(1, 0),
+            KeyCode::ArrowUp => pt(0, -1),
+            KeyCode::ArrowDown => pt(0, 1),
             _ => return None,
         };
-        self.state.sel = if down(VK_SHIFT) {
+        self.state.sel = if self.input.shift {
             self.state.sel.resize(
                 4,
                 self.state
@@ -791,367 +789,46 @@ impl Editor {
     }
 }
 
-const SENT_CHARACTER: u32 = WM_APP + 1;
-use crate::popup::{CAPTURE_CLASS as CLASS, CAPTURE_TITLE};
-unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED as isize != 0
-        && let Some(result) = pinned::message(hwnd, msg, w, l)
-    {
-        return result;
-    }
-    match msg {
-        #[cfg(test)]
-        WM_PRINTCLIENT if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 => {
-            let mut r = RECT::default();
-            GetClientRect(hwnd, &mut r);
-            let dc = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HDC;
-            BitBlt(w as HDC, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY) as _
-        }
-        // Some IMEs send characters synchronously through DefWindowProc.
-        // Queue them for the same editor path as translated keyboard input.
-        WM_CHAR | WM_IME_CHAR => {
-            PostMessageW(hwnd, SENT_CHARACTER, w, l);
-            0
-        }
-        WM_ERASEBKGND => 1,
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            0
-        }
-        _ => DefWindowProcW(hwnd, msg, w, l),
+mod backend;
+#[cfg(test)]
+use crate::popup::CAPTURE_TITLE;
+use backend::{Raw, create};
+use possu_capture::modal::{Modal as ToolWindow, Role};
+use possu_capture::window::{Event, Key};
+fn alert(message: &str) {
+    if let Err(err) = crate::popup::ask(crate::popup::Request::Error(message.into())) {
+        eprintln!("Possu: {message} ({err})");
     }
 }
-unsafe fn present(hwnd: HWND, image: &Surface, w: i32, h: i32) {
-    let dc = GetDC(hwnd);
-    if !dc.is_null() {
-        if w == image.w && h == image.h {
-            BitBlt(dc, 0, 0, w, h, image.dc, 0, 0, SRCCOPY);
-        } else {
-            SetStretchBltMode(dc, HALFTONE);
-            StretchBlt(dc, 0, 0, w, h, image.dc, 0, 0, image.w, image.h, SRCCOPY);
-        }
-        ReleaseDC(hwnd, dc);
-    }
-    ValidateRect(hwnd, null());
-}
-unsafe fn alert(hwnd: HWND, s: &str) {
-    MessageBoxW(
-        hwnd,
-        wide(s).as_ptr(),
-        windows_sys::w!("Possu"),
-        MB_OK | MB_ICONERROR | MB_TOPMOST,
-    );
+fn mouse_position(origin: Point) -> Point {
+    winput::Mouse::position().map_or(pt(0, 0), |(x, y)| pt(x - origin.x, y - origin.y))
 }
 mod pinned;
 use pinned::pin;
 
-// Consume only pen input for the two pressure tools. Other pointer types keep
-// the standard Windows mouse promotion path (including touch and double-click).
-unsafe fn pen_event(
-    hwnd: HWND,
-    msg: &MSG,
-    active: &mut Option<u32>,
-) -> Option<(u32, Point, Option<f32>)> {
-    use windows_sys::Win32::UI::Input::Pointer::*;
-    let id = msg.wParam as u16 as u32;
-    let event = match msg.message {
-        WM_POINTERDOWN if active.is_none() => WM_LBUTTONDOWN,
-        WM_POINTERUPDATE if *active == Some(id) => WM_MOUSEMOVE,
-        WM_POINTERUP if *active == Some(id) => WM_LBUTTONUP,
-        _ => return None,
-    };
-    let mut info = POINTER_PEN_INFO::default();
-    if GetPointerPenInfo(id, &mut info) == 0 {
-        return None;
-    }
-    let mut pos = info.pointerInfo.ptPixelLocation;
-    if ScreenToClient(hwnd, &mut pos) == 0 {
-        return None;
-    }
-    *active = if event == WM_LBUTTONUP {
-        None
-    } else {
-        Some(id)
-    };
-    let pressure = (info.penMask & PEN_MASK_PRESSURE != 0 && info.pressure > 0)
-        .then_some(info.pressure as f32 / 1024.);
-    Some((event, pt(pos.x, pos.y), pressure))
-}
+mod session;
+use session::edit;
+#[cfg(test)]
+unsafe fn window(e: &mut Editor) -> Option<ToolWindow> {
+    let window = create(
+        Role::Capture,
+        area(
+            e.origin.x,
+            e.origin.y,
+            e.state.bounds.w(),
+            e.state.bounds.h(),
+        ),
+    )?;
 
-unsafe fn edit(hwnd: HWND, e: &mut Editor) -> Option<Surface> {
-    let shortcut = crate::pin_shortcut::Shortcut::load();
-    let mut cursors = cursor::Cursors::new(hwnd);
-    cursors.update(e);
-    let mut pen = None;
-    let mut msg = MSG::default();
-    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-        let mut action = None;
-        let stylus = if pen.is_some() || e.state.tool.is_some_and(Tool::brush) {
-            pen_event(hwnd, &msg, &mut pen)
-        } else {
-            None
-        };
-        let event = stylus.map_or(msg.message, |v| v.0);
-        match event {
-            WM_POINTERCAPTURECHANGED if pen == Some(msg.wParam as u16 as u32) => {
-                pen = None;
-                e.release();
-            }
-            WM_TIMER if msg.wParam == SAMPLE_TIMER => {
-                KillTimer(hwnd, SAMPLE_TIMER);
-                e.copied = None;
-                if let Some(r) = &mut e.ruler {
-                    r.copied = false;
-                }
-            }
-            WM_RBUTTONUP if e.ruler.is_some() && e.state.chosen => {
-                e.ruler = None;
-                ReleaseCapture();
-            }
-            WM_RBUTTONUP if e.sampler == Some(Sampler::Editor) => {
-                e.motion(pt(
-                    msg.lParam as i16 as i32,
-                    (msg.lParam >> 16) as i16 as i32,
-                ));
-                action = Some(Action::CopySample);
-            }
-            WM_RBUTTONUP if e.state.edit.is_some() => e.state.end_edit(false),
-            WM_RBUTTONUP if e.state.typing() => e.state.finish_text(false),
-            WM_MOUSEWHEEL if e.ruler.is_none() && e.sampler.is_none() && e.over_width_control() => {
-                e.state
-                    .step_width(((msg.wParam >> 16) as i16).signum() as i32);
-            }
-            WM_DISPLAYCHANGE | WM_RBUTTONUP => break,
-            WM_PAINT => {
-                present(hwnd, &e.frame, e.state.bounds.w(), e.state.bounds.h());
-                continue;
-            }
-            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_LBUTTONDBLCLK => {
-                let p = stylus.map_or_else(
-                    || pt(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32),
-                    |v| v.1,
-                );
-                e.input = possu_capture::brush::Input {
-                    time_ms: msg.time,
-                    pressure: stylus.and_then(|v| v.2),
-                    shift: down(VK_SHIFT),
-                };
-                // Keep the live sampler in sync with the pixel copied by C.
-                let idle = e.state.cursor == p;
-                e.motion(p);
-                match event {
-                    WM_LBUTTONDBLCLK
-                        if e.ruler.is_none()
-                            && e.sampler.is_none()
-                            && e.state.edit.is_none()
-                            && e.state.chosen
-                            && e.state.sel.contains(p)
-                            && e.state.tool.is_none()
-                            && !bars(e).0.contains(p)
-                            && (e.state.options_tool().is_none() || !bars(e).1.contains(p))
-                            && e.state.selected.is_none()
-                            && e.mark_at(p).is_none() =>
-                    {
-                        action = Some(Action::Copy)
-                    }
-                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                        action = if event == WM_LBUTTONDBLCLK {
-                            e.mouse_down(true)
-                        } else {
-                            e.press()
-                        };
-                        if stylus.is_none() && (e.state.drag.is_some() || e.measuring()) {
-                            SetCapture(hwnd);
-                        }
-                    }
-                    WM_LBUTTONUP => {
-                        if e.measuring()
-                            && !e.state.chosen
-                            && e.ruler
-                                .as_ref()
-                                .and_then(|r| r.measurement)
-                                .is_some_and(|m| m.start != m.end)
-                        {
-                            action = Some(Action::CopyDistance);
-                        }
-                        e.release();
-                        if stylus.is_none() {
-                            ReleaseCapture();
-                        }
-                    }
-                    _ if idle => continue,
-                    _ => {}
-                }
-            }
-            WM_KEYUP if e.measuring() && msg.wParam as u16 == VK_SHIFT => e.ruler_move(false),
-            WM_KEYDOWN | WM_SYSKEYDOWN | crate::pins::ENABLE
-                if e.sampler.is_none()
-                    && e.ruler.is_none()
-                    && !e.state.typing()
-                    && e.state.edit.is_none()
-                    && (event == crate::pins::ENABLE || shortcut.matches(msg.wParam as u16)) =>
-            {
-                if msg.lParam & (1 << 30) == 0 && e.state.drag.is_none() {
-                    e.show_pointer = !e.show_pointer;
-                }
-            }
-            WM_KEYDOWN => {
-                let k = msg.wParam as u16;
-                if e.state.typing()
-                    && e.state.edit.is_none()
-                    && !matches!(k, VK_RETURN | VK_BACK | VK_ESCAPE)
-                    && !down(VK_CONTROL)
-                {
-                    TranslateMessage(&msg);
-                }
-                let dragging = e.measuring();
-                action = e.key(k);
-                if dragging && !e.measuring() {
-                    ReleaseCapture();
-                }
-            }
-            WM_CHAR | WM_IME_CHAR | SENT_CHARACTER => e.state.character(msg.wParam as u16),
-            _ => {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-                continue;
-            }
-        }
-        match action {
-            Some(Action::Undo) => {
-                e.state.finish();
-                e.state.selected = None;
-                e.state.history.undo();
-            }
-            Some(Action::Redo) => {
-                e.state.finish();
-                e.state.selected = None;
-                e.state.history.redo();
-            }
-            Some(Action::Cancel) => break,
-            Some(Action::Record) => {
-                e.state.finish();
-                match record::run(hwnd, e) {
-                    Ok(()) => break,
-                    Err(reason) => alert(hwnd, &reason),
-                }
-            }
-            Some(Action::Scroll) => {
-                e.state.finish();
-                match scroll::run(hwnd, e, &mut cursors) {
-                    scroll::Exit::Back => {}
-                    scroll::Exit::Done => break,
-                    scroll::Exit::Pin(image) => return Some(image),
-                }
-            }
-            Some(Action::CopyDistance) => {
-                if let Some(r) = &mut e.ruler
-                    && let Some(m) = r.measurement
-                {
-                    if crate::clipboard::copy(&m.readout()).is_ok() {
-                        r.copied = true;
-                        SetTimer(hwnd, SAMPLE_TIMER, 1200, None);
-                    } else {
-                        alert(hwnd, "无法复制测距读数");
-                    }
-                }
-            }
-            Some(Action::CopySample) => {
-                if let Some(color) = e.source.sample(e.state.sample_point())
-                    && surface::copy_rgb(color)
-                {
-                    e.sampler = None;
-                    e.copied = Some(color);
-                    SetTimer(hwnd, SAMPLE_TIMER, 1200, None);
-                } else {
-                    alert(hwnd, "无法复制色值");
-                }
-            }
-            Some(Action::Color) => {
-                if e.source
-                    .sample(e.state.sample_point())
-                    .is_some_and(surface::copy_rgb)
-                {
-                    break;
-                } else {
-                    alert(hwnd, "无法复制色值")
-                }
-            }
-            Some(Action::Copy) => {
-                e.state.finish();
-                if !e.render(false) {
-                    alert(hwnd, "无法生成截图，请缩小选区。")
-                } else if e.frame.clipboard(hwnd, e.state.sel) {
-                    break;
-                } else {
-                    alert(hwnd, "剪贴板不可用，请重试。")
-                }
-            }
-            Some(op) => {
-                if let Some(mut image) = e.output() {
-                    match op {
-                        Action::Pin => return Some(image),
-                        Action::Save => match image.save(hwnd) {
-                            Some(true) => break,
-                            None => {}
-                            Some(false) => alert(hwnd, "无法保存 PNG，请检查路径和可用空间。"),
-                        },
-                        _ => {}
-                    }
-                } else {
-                    alert(hwnd, "无法生成截图，请缩小选区。")
-                }
-            }
-            None => {}
-        }
-        cursors.update(e);
-        e.render(true);
-        e.position_ime(hwnd);
-        present(hwnd, &e.frame, e.state.bounds.w(), e.state.bounds.h());
-    }
-    None
-}
-
-unsafe fn window(e: &mut Editor) -> Option<HWND> {
-    let instance = GetModuleHandleW(null());
-    let cls = WNDCLASSW {
-        style: CS_DBLCLKS,
-        lpfnWndProc: Some(procedure),
-        hInstance: instance,
-        hCursor: LoadCursorW(null_mut(), IDC_CROSS),
-        lpszClassName: CLASS,
-        ..Default::default()
-    };
-    RegisterClassW(&cls);
-    let hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        CLASS,
-        CAPTURE_TITLE,
-        WS_POPUP,
-        e.origin.x,
-        e.origin.y,
-        e.state.bounds.w(),
-        e.state.bounds.h(),
-        null_mut(),
-        null_mut(),
-        instance,
-        null(),
-    );
-    if hwnd.is_null() {
-        return None;
-    }
-    let mut p = POINT::default();
-    GetCursorPos(&mut p);
-    e.motion(pt(p.x - e.origin.x, p.y - e.origin.y));
+    e.motion(mouse_position(e.origin));
     e.render(true);
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
-    present(hwnd, &e.frame, e.state.bounds.w(), e.state.bounds.h());
-    Some(hwnd)
+    window.show();
+    window.present(e.frame.rgb(), (e.frame.w, e.frame.h));
+    Some(window)
 }
 
 /// Run on the main thread of a dedicated short-lived process. A pinned image
-/// outlives its editor and does not hold the capture lock or the desktop DIBs.
+/// outlives its editor and does not hold the capture lock or desktop buffers.
 pub fn run() {
     run_mode(|_| {})
 }
@@ -1165,10 +842,6 @@ pub fn run_recordings() {
     history_loop(None)
 }
 fn history_loop(mut latest: Option<std::path::PathBuf>) {
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
-    draw::load_font();
     while let Some(region) = record::preview::run(latest.take()) {
         latest = capture_once(|_| {}, region);
         if latest.is_none() {
@@ -1182,56 +855,51 @@ fn run_mode(init: fn(&mut Editor)) {
     }
 }
 fn capture_once(init: fn(&mut Editor), region: Option<Area>) -> Option<std::path::PathBuf> {
+    if let Err(err) = possu_capture::overlay::initialize(session::configure_loop) {
+        alert(&format!("无法初始化屏幕工具，{err}"));
+        return None;
+    }
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let mutex = CreateMutexW(null(), 0, windows_sys::w!("Local\\Possu.Capture.Active"));
-        if mutex.is_null() {
-            return None;
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(mutex);
-            let existing = FindWindowW(CLASS, CAPTURE_TITLE);
-            if !existing.is_null() {
-                SetForegroundWindow(existing);
-            }
-            return None;
-        }
+        let instance =
+            match cpui_desktop::SingleInstance::acquire_with("com.possu.capture", ["--activate"]) {
+                Ok(cpui_desktop::Acquired::Held(instance)) => instance,
+                Ok(cpui_desktop::Acquired::Forwarded) => return None,
+                Err(err) => {
+                    alert(&format!("无法启动截图会话，{err}"));
+                    return None;
+                }
+            };
         let mut editor = Editor::capture();
         if let Some(e) = &mut editor {
+            e.instance = Some(instance);
             init(e);
         }
-        if let Some(e) = editor.as_mut()
-            && let Some(hwnd) = window(e)
-        {
+        if let Some(e) = editor.as_mut() {
             let pinned = if let Some(rect) = region.and_then(|r| record::restore(e, r)) {
                 e.state.sel = rect;
                 e.state.chosen = true;
-                match record::run(hwnd, e) {
+                let result = record::run(e, None);
+                match result {
                     Ok(()) => None,
                     Err(err) => {
-                        alert(hwnd, &err);
-                        edit(hwnd, e)
+                        alert(&err);
+                        edit(e)
                     }
                 }
             } else {
-                edit(hwnd, e)
+                edit(e)
             };
             let recorded = e.recorded.take();
 
             let origin = pt(e.origin.x + e.state.sel.l, e.origin.y + e.state.sel.t);
             drop(editor);
-            SetWindowTextW(hwnd, windows_sys::w!("Possu Pin"));
-            CloseHandle(mutex);
+
             if let Some(image) = pinned {
-                pin(hwnd, image, origin)
+                pin(image, origin)
             }
-            DestroyWindow(hwnd);
-            // The recording preview has its own message loop on this thread.
-            PeekMessageW(&mut MSG::default(), null_mut(), WM_QUIT, WM_QUIT, PM_REMOVE);
             recorded
         } else {
-            CloseHandle(mutex);
-            alert(null_mut(), "无法截取当前桌面。");
+            alert("无法截取当前桌面。");
             None
         }
     }

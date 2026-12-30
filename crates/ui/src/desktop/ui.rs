@@ -34,8 +34,7 @@ pub fn label(t: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
 }
 pub fn logo(size: f32) -> El {
     static BRAND: std::sync::LazyLock<cpui::Bitmap> = std::sync::LazyLock::new(|| {
-        cpui::Bitmap::from_png(include_bytes!("../../../../assets/possu.png"))
-            .expect("embedded Possu logo")
+        cpui::Bitmap::from_png(possu_core::asset!("assets/possu.png")).expect("embedded Possu logo")
     });
     // Keep the outer container for the launcher's settings click target.
     el().size(size, size)
@@ -160,30 +159,32 @@ pub fn glyph(e: &Entry) -> &'static Icon {
 }
 
 fn file_icon(s: &Launcher, t: Theme, e: &Entry, active: bool, preview: bool, size: f32) -> El {
-    if let Some(pixels) = s.shell_icons.get(e) {
-        let side = if size > 32. { 32. } else { 24. };
-        return el()
-            .size(size, size)
-            .center()
-            .child(el().size(side, side).pixels(pixels));
-    }
-    if s.shell_icons.generic_file(e)
-        && let Some(ext) = e.path.extension().and_then(|v| v.to_str())
-        && !ext.is_empty()
-        && ext.len() <= 4
-        && ext.bytes().all(|v| v.is_ascii_alphanumeric())
     {
-        return el()
-            .size(size, size)
-            .center()
-            .radius(7.)
-            .fill(t.accent.alpha(0.09))
-            .child(label(
-                ext.to_ascii_uppercase(),
-                if ext.len() == 4 { 9. } else { 11. },
-                650.,
-                t.accent,
-            ));
+        if let Some(pixels) = s.shell_icons.get(e) {
+            let side = if size > 32. { 32. } else { 24. };
+            return el()
+                .size(size, size)
+                .center()
+                .child(el().size(side, side).pixels(pixels));
+        }
+        if s.shell_icons.generic_file(e)
+            && let Some(ext) = e.path.extension().and_then(|v| v.to_str())
+            && !ext.is_empty()
+            && ext.len() <= 4
+            && ext.bytes().all(|v| v.is_ascii_alphanumeric())
+        {
+            return el()
+                .size(size, size)
+                .center()
+                .radius(7.)
+                .fill(t.accent.alpha(0.09))
+                .child(label(
+                    ext.to_ascii_uppercase(),
+                    if ext.len() == 4 { 9. } else { 11. },
+                    650.,
+                    t.accent,
+                ));
+        }
     }
     let g = glyph(e);
     let col = if preview {
@@ -230,43 +231,79 @@ fn title(s: &Launcher, t: Theme, e: &Entry) -> El {
     }
     name
 }
-fn field(s: &Launcher, t: Theme) -> El {
-    text_input(&s.query, TextStyle::new(17., 500.))
-        .key("search")
-        .label("搜索")
-        .grow(1.)
-        .color(t.ink)
-        .placeholder(
-            if s.clips.active {
-                "输入关键词筛选历史记录或执行命令…"
+const CLIP_PLACEHOLDER: &str = "输入关键词筛选历史记录或执行命令…";
+pub(super) fn field(s: &Launcher, t: Theme) -> El {
+    if s.clips.bin_open() {
+        // The frozen backdrop has no editable fields or input callbacks.
+        let query = &s.query.text;
+        return label(
+            if query.is_empty() {
+                CLIP_PLACEHOLDER
             } else {
-                "搜索应用、文件和文件夹 · 支持 *.rs、?、regex:、glob:"
+                query
             },
-            t.sub,
+            17.,
+            500.,
+            if query.is_empty() { t.sub } else { t.ink },
         )
-        .on_edit(|s: &mut Launcher| &mut s.query)
-        .on_input_change(|s: &mut Launcher, tx| {
-            if s.clips.active {
-                s.clips.filter(&s.query.text);
-            } else {
-                let preview = s.preview;
+        .grow(1.);
+    }
+    text_input(
+        &s.query,
+        TextStyle::new(if s.browser.is_some() { 14. } else { 17. }, 500.),
+    )
+    .key("search")
+    .label("搜索")
+    .grow(1.)
+    .color(t.ink)
+    .placeholder(
+        if s.browser.is_some() {
+            "筛选当前目录…"
+        } else if s.transform.is_some() {
+            "输入待转换的文本…"
+        } else if s.clips.active {
+            CLIP_PLACEHOLDER
+        } else {
+            "搜索应用、文件和文件夹 · 支持 *.rs、?、regex:、glob:"
+        },
+        t.sub,
+    )
+    .on_edit(|s: &mut Launcher| &mut s.query)
+    .on_input_change(|s: &mut Launcher, tx| {
+        if s.browser.is_some() {
+            s.filter_dir(None, tx);
+        } else if s.clips.active {
+            s.clips.filter(&s.query.text);
+        } else {
+            let preview = s.preview;
+            if !s.transform_input() {
                 s.search();
-                if preview != s.preview {
-                    s.sync_size(tx);
-                }
             }
-            tx.scroll_into_view("first");
-        })
+            if preview != s.preview {
+                s.sync_size(tx);
+            }
+        }
+        tx.scroll_into_view("first");
+    })
 }
 pub fn header(s: &Launcher, t: Theme) -> El {
     let mut h = row()
         .key("header")
         .w_full()
-        .h(if s.preview { 50. } else { 56. })
+        .h(if s.browser.is_some() {
+            58.
+        } else if s.preview {
+            50.
+        } else {
+            56.
+        })
         .px(16.)
         .gap(10.)
         .center_y()
         .window_drag();
+    if let Some(b) = &s.browser {
+        return directory_header(s, b, t, h);
+    }
     if s.preview {
         return h
             .child(icon(&SEARCH, 20.).key("preview-search").color(t.accent))
@@ -308,7 +345,9 @@ pub fn header(s: &Launcher, t: Theme) -> El {
         SearchMode::Wildcard => Some("通配符"),
         SearchMode::SimilarApp => Some("近似应用"),
     };
-    if let Some(mode) = mode {
+    if let Some(mode) = mode
+        && s.smart.is_empty()
+    {
         h = h.child(
             row()
                 .key("pattern-mode")
@@ -412,7 +451,143 @@ fn results(s: &Launcher, t: Theme, motion: &motion::Motion) -> El {
         .scroll()
         .child(el().key("first").h(1.));
     let commands = s.command_count();
-    if commands > 0 {
+    if !s.smart.is_empty() {
+        list = list.child(row().h(28.).px(10.).center_y().child(t.small("智能识别")));
+        for (pos, entry) in s.smart.iter().enumerate() {
+            let anim = motion.row(pos);
+            let active = s.selected == pos;
+            let calc = entry.tool == "calc";
+            let extended = entry.tab.is_some();
+            let height = if entry.expanded {
+                154.
+            } else if extended {
+                50.
+            } else {
+                55.
+            };
+            let subtitle = if let Some(tab) = entry.tab {
+                format!(
+                    "{} · {} {}",
+                    entry.detail,
+                    s.prefs.keys[2],
+                    if entry.expanded { "收起预览" } else { tab }
+                )
+            } else if let Some(other) = &entry.alternate {
+                format!(
+                    "{} · {} {other}",
+                    entry.label,
+                    if entry.label == "Unix 秒" {
+                        "毫秒"
+                    } else {
+                        "秒"
+                    }
+                )
+            } else {
+                format!(
+                    "{} · {}",
+                    s.query.text.chars().take(64).collect::<String>(),
+                    entry.label
+                )
+            };
+            let value = entry
+                .value
+                .split_whitespace()
+                .take(50)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let title = if calc || matches!(entry.tool, "unit" | "fx" | "radix") {
+                format!("= {value}")
+            } else {
+                value
+            };
+            let glyph = if let Some(color) = entry.swatch {
+                el().size(24., 24.)
+                    .radius(6.)
+                    .fill(rgb(color))
+                    .border(1., t.line)
+            } else {
+                icon(
+                    super::transform::tool_icon(&format!("possu.text.{}", entry.tool)),
+                    24.,
+                )
+                .color(if active { t.accent } else { t.sub })
+            };
+            let mut content = col().grow(1.).gap(1.);
+            if extended {
+                let mut heading = row().w_full().center_y().gap(7.);
+                let badge = row()
+                    .px(7.)
+                    .h(19.)
+                    .radius(6.)
+                    .fill(if t.dark { t.panel } else { rgb(0xffeaf2) })
+                    .child(label(entry.label, 11., 500., t.accent).center_y());
+                if !entry.expanded {
+                    heading = heading.child(
+                        label(
+                            title.chars().take(96).collect::<String>(),
+                            14.5,
+                            700.,
+                            if entry.tool == "regex" {
+                                t.accent
+                            } else {
+                                t.ink
+                            },
+                        )
+                        .max_w(440.)
+                        .h(20.),
+                    );
+                }
+                content = content.child(heading.child(badge));
+                if entry.expanded {
+                    content = content.child(
+                        col()
+                            .w_full()
+                            .h(100.)
+                            .scroll()
+                            .child(t.body(&entry.value).w_full().wrap_anywhere()),
+                    );
+                }
+            } else {
+                content = content.child(if calc {
+                    label(title, 20., 600., t.ink)
+                } else {
+                    result_label(&title, t.ink)
+                });
+            }
+            content = content.child(result_subtitle(subtitle, t).h(16.));
+            let mut item = row()
+                .key(format!("smart-{pos}"))
+                .w_full()
+                .h(height)
+                .gap(10.)
+                .center_y()
+                .radius(8.)
+                .fill(t.selected.alpha(t.selected.a * anim.fill))
+                .hover(t.selected)
+                .child(anim.bar(rgb(0xe11d74)))
+                .child(anim.icon(glyph, 24.))
+                .child(content);
+            if active {
+                item = item
+                    .child(anim.hint(t.key(if entry.tool == "url" {
+                        "Enter 打开"
+                    } else {
+                        "Enter 复制结果"
+                    })))
+                    .child(el().w(2.));
+            }
+            list = list.child(motion.item(
+                pos,
+                s,
+                height,
+                item.on_press(move |s: &mut Launcher, tx: &mut Tx| {
+                    s.selected = pos;
+                    s.open(tx);
+                }),
+            ));
+        }
+    }
+    if !s.commands().is_empty() {
         list = list.child(row().h(28.).px(10.).center_y().child(t.small("快捷命令")));
         use crate::commands::Command;
         for (pos, cmd) in s.commands().iter().enumerate() {
@@ -444,7 +619,7 @@ fn results(s: &Launcher, t: Theme, motion: &motion::Motion) -> El {
                 Command::Clipboard => (
                     &HISTORY,
                     "查看剪贴板历史",
-                    format!("查看 Windows 文本记录 · {}", s.prefs.keys[1]),
+                    format!("查看本次会话记录 · {}", s.prefs.keys[1]),
                     "↵ 打开",
                 ),
             };
@@ -476,7 +651,7 @@ fn results(s: &Launcher, t: Theme, motion: &motion::Motion) -> El {
             }
             list = list.child(motion.item(
                 pos,
-                s.preview,
+                s,
                 55.,
                 item.on_press(move |s: &mut Launcher, tx: &mut Tx| {
                     s.selected = pos;
@@ -598,14 +773,49 @@ fn results(s: &Launcher, t: Theme, motion: &motion::Motion) -> El {
             }
         }
         let anim = motion.row(pos);
-        let mut info = col().grow(1.).gap(1.).child(title(s, t, e));
-        if e.kind != Kind::App || s.preview {
-            let path = e.path.parent().unwrap_or(&e.path).display().to_string();
-            info = info.child(result_subtitle(
-                if s.preview { e.metadata() } else { path },
-                t,
-            ));
+        let path = e.path.display().to_string();
+        let mut subtitle = result_subtitle(&path, t).w_full();
+        let mut heading = title(s, t, e);
+        if !s.preview
+            && let Some(badge) = s.conflict_label(i)
+        {
+            let accent = if active && !t.dark {
+                rgb(0xc81e6e)
+            } else if active {
+                t.accent
+            } else {
+                t.ink
+            };
+            let chip = row()
+                .max_w(210.)
+                .px(7.)
+                .h(18.)
+                .radius(5.)
+                .center_y()
+                .fill(if active {
+                    t.accent.alpha(0.10)
+                } else if t.dark {
+                    t.bg
+                } else {
+                    rgb(0xf1f5f9)
+                })
+                .border(1., if active { t.accent.alpha(0.25) } else { t.line })
+                .child(label(
+                    &badge,
+                    11.,
+                    500.,
+                    if active { accent } else { t.sub },
+                ));
+
+            if !badge.is_empty()
+                && let Some(parent) = e.path.parent()
+                && let Some(start) = parent.to_string_lossy().rfind(&badge)
+            {
+                subtitle = subtitle.highlight(start, start + badge.len(), accent);
+            }
+            heading = row().w_full().center_y().gap(8.).child(heading).child(chip);
         }
+        let info = col().grow(1.).gap(1.).child(heading).child(subtitle);
         let fill = if s.preview { t.panel } else { t.selected };
         let height = if s.prefs.compact {
             43.
@@ -627,7 +837,9 @@ fn results(s: &Launcher, t: Theme, motion: &motion::Motion) -> El {
             .child(anim.bar(rgb(brand::BRAND)))
             .child(anim.icon(file_icon(s, t, e, active, s.preview, 32.), 32.))
             .child(info);
-        if active {
+        if active && s.preview && e.kind == Kind::Folder {
+            item = item.child(t.touch(&ARROW_FORWARD, "进入目录", Launcher::enter_dir));
+        } else if active {
             item = item
                 .child(
                     anim.hint(
@@ -639,13 +851,17 @@ fn results(s: &Launcher, t: Theme, motion: &motion::Motion) -> El {
         }
         list = list.child(motion.item(
             pos,
-            s.preview,
+            s,
             height,
             item.on_press(move |s: &mut Launcher, tx: &mut Tx| {
                 let already = s.selected == pos;
                 s.selected = pos;
                 s.update_preview();
-                if !s.preview || already {
+                if s.preview && s.entries[i].kind == Kind::Folder {
+                    if tx.double_click {
+                        s.enter_dir(tx);
+                    }
+                } else if !s.preview || already {
                     s.open(tx);
                 }
                 tx.focus("search", false);
@@ -655,8 +871,67 @@ fn results(s: &Launcher, t: Theme, motion: &motion::Motion) -> El {
     list
 }
 
+fn folder_info(s: &Launcher, t: Theme) -> El {
+    let data = &s.folder_summary;
+    let title = match s.preview_size.as_deref() {
+        None => "正在读取…".to_string(),
+        Some("—") => "无法读取该目录".into(),
+        Some(v) if v.contains("部分") => format!(
+            "含 {} 个子文件夹、{} 个文件（部分）",
+            data.folders, data.files
+        ),
+        _ if data.files + data.folders == 0 => "当前目录为空".into(),
+        _ => format!("包含 {} 个子文件夹、{} 个文件", data.folders, data.files),
+    };
+    let mut pane = t
+        .surface()
+        .h(if s.browser.is_some() { 116. } else { 105. })
+        .padding(9.)
+        .gap(2.)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(t.small(title))
+                .child(spacer())
+                .child(label("预览", 11., 500., t.accent)),
+        );
+    for (name, bytes) in &data.samples {
+        let kind = if bytes.is_none() {
+            Kind::Folder
+        } else {
+            Kind::File
+        };
+        let item = Entry::new(name.into(), kind);
+        pane = pane.child(
+            row()
+                .h(if s.browser.is_some() { 24. } else { 21. })
+                .center_y()
+                .gap(6.)
+                .w_full()
+                .child(icon(glyph(&item), 16.).color(t.accent))
+                .child(label(name, 12., 500., t.ink).grow(1.))
+                .child(
+                    t.small(
+                        bytes
+                            .map(possu_files::size_label)
+                            .unwrap_or_else(|| "文件夹".into()),
+                    ),
+                ),
+        );
+    }
+    pane
+}
+
 fn details(s: &Launcher, t: Theme, e: &Entry, motion: &mut motion::Motion) -> El {
-    let mut pane = col().w(484.).h_full().padding(16.).gap(9.);
+    let mut pane = (if s.browser.is_some() {
+        col().grow(1.)
+    } else {
+        col().w(484.)
+    })
+    .h_full()
+    .padding(16.)
+    .gap(if s.browser.is_some() { 5. } else { 9. });
     let info = col()
         .w_full()
         .gap(9.)
@@ -670,22 +945,34 @@ fn details(s: &Launcher, t: Theme, e: &Entry, motion: &mut motion::Motion) -> El
                     col()
                         .grow(1.)
                         .gap(5.)
-                        .child(label(&e.name, 13.5, 600., t.ink))
+                        .child(label(
+                            &e.name,
+                            if s.browser.is_some() { 17. } else { 13.5 },
+                            600.,
+                            t.ink,
+                        ))
                         .child(
                             row()
                                 .gap(5.)
                                 .center_y()
                                 .child(icon(&HARD_DRIVE, 15.).color(t.sub))
-                                .child(t.small(e.size_label()))
+                                .child(t.small(
+                                    s.preview_size.clone().unwrap_or_else(|| e.size_label()),
+                                ))
                                 .child(icon(&SCHEDULE, 15.).color(t.sub))
                                 .child(t.small(e.modified.clone())),
                         ),
                 ),
         )
-        .child(t.small(e.path.display().to_string()))
         .child(
+            t.small(e.path.display().to_string())
+                .label(e.path.display().to_string()),
+        )
+        .child(if e.kind == Kind::Folder {
+            folder_info(s, t)
+        } else {
             t.surface()
-                .h(105.)
+                .h(if s.browser.is_some() { 88. } else { 105. })
                 .padding(12.)
                 .gap(7.)
                 .child(
@@ -705,8 +992,12 @@ fn details(s: &Launcher, t: Theme, e: &Entry, motion: &mut motion::Motion) -> El
                 )
                 .child(
                     label(
-                        if e.kind == Kind::Folder {
-                            "文件夹"
+                        if e.is_shortcut() {
+                            match e.kind {
+                                Kind::Folder => "文件夹快捷方式",
+                                Kind::File => "文件快捷方式",
+                                Kind::App => "应用程序快捷方式",
+                            }
                         } else if e.kind == Kind::App {
                             "应用程序"
                         } else if s.excerpt.is_empty() {
@@ -721,8 +1012,8 @@ fn details(s: &Launcher, t: Theme, e: &Entry, motion: &mut motion::Motion) -> El
                     .wrap_anywhere()
                     .h(58.)
                     .clip_rounded(0.),
-                ),
-        );
+                )
+        });
     pane = pane.child(motion.content(info, true)).child(
         row()
             .w_full()
@@ -731,8 +1022,36 @@ fn details(s: &Launcher, t: Theme, e: &Entry, motion: &mut motion::Motion) -> El
             .child(spacer())
             .child(t.small("按数字键或组合键直接执行")),
     );
+    let enter = e.kind == Kind::Folder && !s.hits.is_empty();
+    if enter {
+        pane = pane.child(
+            row()
+                .key("enter-directory")
+                .w_full()
+                .h(if s.browser.is_some() { 31. } else { 35. })
+                .px(12.)
+                .gap(8.)
+                .radius(7.)
+                .center_y()
+                .fill(rgb(brand::BRAND))
+                .hover(t.selected)
+                .child(icon(&ARROW_FORWARD, 17.).color(rgb(brand::ON_BRAND)))
+                .child(label("进入目录", 14., 600., rgb(brand::ON_BRAND)))
+                .child(spacer())
+                .child(label("双击", 12., 500., rgb(brand::ON_BRAND)))
+                .child(t.key("→"))
+                .on_press(Launcher::enter_dir),
+        );
+    }
     for (i, (g, name)) in [
-        (&OPEN_IN_NEW, "打开"),
+        (
+            &OPEN_IN_NEW,
+            if e.kind == Kind::Folder {
+                "在系统资源管理器中打开"
+            } else {
+                "打开"
+            },
+        ),
         (&FOLDER_OPEN, "打开所在文件夹"),
         (&CONTENT_COPY, "复制完整路径"),
         (&TERMINAL, "在终端中打开"),
@@ -757,12 +1076,12 @@ fn details(s: &Launcher, t: Theme, e: &Entry, motion: &mut motion::Motion) -> El
         };
         let mut action = row()
             .w_full()
-            .h(35.)
+            .h(if s.browser.is_some() { 31. } else { 35. })
             .px(12.)
             .gap(10.)
             .radius(7.)
             .center_y()
-            .fill(if i == 0 {
+            .fill(if i == 0 && !enter {
                 t.selected
             } else {
                 Color::hex(0).alpha(0.)
@@ -782,6 +1101,9 @@ fn details(s: &Launcher, t: Theme, e: &Entry, motion: &mut motion::Motion) -> El
     pane
 }
 fn status(s: &Launcher, t: Theme) -> El {
+    if let Some((_, message)) = s.copy_feedback {
+        return t.small(message);
+    }
     if s.query_error.is_some() {
         t.small("请修改表达式")
     } else if s.search_mode == SearchMode::SimilarApp {
@@ -810,9 +1132,8 @@ fn status(s: &Launcher, t: Theme) -> El {
         ))
     }
 }
-pub(super) const WINDOW_RADIUS: f32 = 12.;
 
-pub fn view(s: &Launcher, dark: bool, system_corners: bool, motion: &mut motion::Motion) -> El {
+pub fn view(s: &Launcher, dark: bool, motion: &mut motion::Motion) -> El {
     let t = Theme::new(dark);
     let t = if s.settings.is_some() {
         let mut t = t;
@@ -826,7 +1147,12 @@ pub fn view(s: &Launcher, dark: bool, system_corners: bool, motion: &mut motion:
     } else {
         t
     };
-    let radius = if system_corners { 8. } else { WINDOW_RADIUS };
+    // Keep the existing layered launcher outline. CPUI scales and clips the client itself.
+    let radius = if cfg!(feature = "windows-integration") {
+        8.
+    } else {
+        12.
+    };
     let mut root = col()
         .key("possu")
         .w_full()
@@ -835,6 +1161,9 @@ pub fn view(s: &Launcher, dark: bool, system_corners: bool, motion: &mut motion:
         .clip_rounded(radius)
         .border(1., t.line)
         .fill(t.panel);
+    if s.transform.is_some() {
+        return root.child(transform::view(s, t, motion));
+    }
     let body = if let Some(section) = s.settings {
         settings::view(s, section, t, &mut motion.settings)
     } else {
@@ -850,6 +1179,9 @@ pub fn view(s: &Launcher, dark: bool, system_corners: bool, motion: &mut motion:
 
 fn search_body(s: &Launcher, t: Theme, motion: &mut motion::Motion) -> El {
     let mut root = col().w_full().grow(1.);
+    if let Some(b) = &s.browser {
+        return directory_body(s, b, t, motion);
+    }
     let list = results(s, t, motion);
     let list = if s.preview {
         list
@@ -865,6 +1197,59 @@ fn search_body(s: &Launcher, t: Theme, motion: &mut motion::Motion) -> El {
         .gap(10.)
         .center_y()
         .fill(t.bg);
+    if let Some(item) = s.smart.get(s.selected) {
+        let tab = if item.expanded {
+            "收起预览"
+        } else if let Some(tab) = item.tab {
+            tab
+        } else if item.alternate.is_some() {
+            "切换秒/毫秒"
+        } else if item.swatch.is_some() {
+            "切换格式"
+        } else {
+            "工具详情"
+        };
+        return root.child(list).child(t.rule().key("footer-line")).child(
+            footer
+                .child(if item.tab.is_some() && s.copy_feedback.is_none() {
+                    t.small(
+                        item.value
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(22)
+                            .collect::<String>(),
+                    )
+                    .h(18.)
+                    .grow(1.)
+                } else {
+                    status(s, t)
+                })
+                .child(spacer())
+                .child(t.hint("↑↓", "选择"))
+                .child(
+                    t.hint("Ctrl+C", "复制")
+                        .on_press(|s, tx| s.smart_action(tx, false)),
+                )
+                .child(
+                    t.hint(&s.prefs.keys[2], tab)
+                        .on_press(Launcher::smart_preview),
+                )
+                .child(
+                    t.hint(
+                        "Enter",
+                        if item.tool == "url" {
+                            "打开"
+                        } else {
+                            "复制并关闭"
+                        },
+                    )
+                    .on_press(Launcher::open),
+                )
+                .child(t.hint("Esc", "关闭").on_press(Launcher::dismiss)),
+        );
+    }
     if let Some(cmd) = s.commands().get(s.selected) {
         use crate::commands::Command;
         return root.child(list).child(t.rule().key("footer-line")).child(
@@ -913,6 +1298,41 @@ fn search_body(s: &Launcher, t: Theme, motion: &mut motion::Motion) -> El {
                 .child(details(s, t, &s.entries[i], motion)),
         );
     }
+    if let Some(&i) = s.selected_hit() {
+        let target = if s.failed
+            || !s.notice.is_empty()
+            || s.copy_feedback.is_some()
+            || s.search_mode == SearchMode::SimilarApp
+        {
+            status(s, t)
+        } else {
+            label(s.entries[i].path.display().to_string(), 11., 400., t.ink)
+        };
+        let mut footer = footer
+            .child(el().size(6., 6.).radius(3.).fill(t.accent))
+            .child(target.grow(1.));
+        if !s.prefs.disabled_keys[1] {
+            footer = footer.child(
+                t.hint(&s.prefs.keys[4], "复制路径")
+                    .key("copy-path")
+                    .on_press(|s, tx| s.perform(3, tx)),
+            );
+        }
+        footer = footer.child(
+            t.hint(&s.prefs.keys[2], "预览")
+                .on_press(Launcher::toggle_preview),
+        );
+        if !s.prefs.disabled_keys[0] {
+            footer = footer.child(
+                t.hint(&s.prefs.keys[3], "打开目录")
+                    .on_press(|s, tx| s.perform(2, tx)),
+            );
+        }
+        return root
+            .child(list)
+            .child(t.rule().key("footer-line"))
+            .child(footer.child(t.hint("Enter", "打开").on_press(Launcher::open)));
+    }
     root.child(list).child(t.rule().key("footer-line")).child(
         footer
             .child(status(s, t))
@@ -959,4 +1379,219 @@ fn search_body(s: &Launcher, t: Theme, motion: &mut motion::Motion) -> El {
                 }),
             ),
     )
+}
+
+fn directory_header(s: &Launcher, b: &browse::Browser, t: Theme, h: El) -> El {
+    let path = &b.listing.folder.path;
+    let mut crumbs = row()
+        .max_w(240.)
+        .center_y()
+        .label(path.display().to_string());
+    let parents = path.ancestors().take(4).collect::<Vec<_>>();
+    for (i, p) in parents.iter().enumerate().rev() {
+        let target = p.to_path_buf();
+        let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+        if i > 0 {
+            crumbs = crumbs.child(
+                t.small(name)
+                    .max_w(58.)
+                    .hover(t.selected)
+                    .on_press(move |s, tx| s.load_dir(target, false, tx)),
+            );
+            if p.parent().is_some() {
+                crumbs = crumbs.child(t.small(std::path::MAIN_SEPARATOR_STR));
+            }
+        } else {
+            crumbs = crumbs.child(label(name, 13., 550., t.ink).max_w(100.));
+        }
+    }
+    h.child(logo(28.))
+        .child(
+            t.touch(&ARROW_BACK, "返回上一级", Launcher::parent_dir)
+                .key("dir-up"),
+        )
+        .child(
+            row()
+                .h(24.)
+                .px(8.)
+                .center()
+                .fill(t.selected)
+                .border(1., rgb(brand::BRAND))
+                .radius(8.)
+                .child(label("目录浏览", 12., 550., t.accent)),
+        )
+        .child(crumbs)
+        .child(
+            row()
+                .grow(1.)
+                .h(32.)
+                .center_y()
+                .px(8.)
+                .gap(5.)
+                .fill(t.bg)
+                .border(1., t.line)
+                .radius(8.)
+                .child(icon(&SEARCH, 18.).color(t.sub))
+                .child(field(s, t)),
+        )
+        .child(t.small(format!("{} 项", b.total())))
+        .child(t.hint("Esc", "退出").on_press(Launcher::exit_dir))
+}
+
+fn directory_body(s: &Launcher, b: &browse::Browser, t: Theme, motion: &mut motion::Motion) -> El {
+    let mut list = col()
+        .key("directory-list")
+        .w_full()
+        .grow(1.)
+        .padding(8.)
+        .gap(2.)
+        .scroll()
+        .child(el().key("first").h(1.));
+    if s.hits.is_empty() {
+        let empty = b.listing.children.is_empty();
+        list = list
+            .child(el().h(135.))
+            .child(row().w_full().center().child(t.body(if empty {
+                "当前目录为空".into()
+            } else {
+                format!("当前目录下无匹配“{}”的项目", s.query.text)
+            })))
+            .child(row().w_full().center().child(if empty {
+                t.button("← 返回上一级", Launcher::parent_dir)
+            } else {
+                t.button("清空筛选", |s, tx| {
+                    s.query.clear();
+                    s.filter_dir(None, tx)
+                })
+            }));
+    }
+    if b.offset > 0 {
+        list = list.child(t.button("上一页", |s, tx| {
+            if let Some(b) = &s.browser {
+                s.dir_page(b.offset - 1, tx)
+            }
+        }));
+    }
+    for (pos, &i) in s.hits.iter().enumerate() {
+        let e = &s.entries[i];
+        let active = s.selected == pos;
+        let color = if active { t.accent } else { t.sub };
+        let sub = if e.is_shortcut() {
+            "快捷方式".into()
+        } else if e.kind == Kind::Folder {
+            if active
+                && b.expanded
+                && s.preview_size
+                    .as_deref()
+                    .is_some_and(|v| v != "—" && !v.contains("部分"))
+            {
+                format!(
+                    "文件夹 · {} 项",
+                    s.folder_summary.folders + s.folder_summary.files
+                )
+            } else {
+                "文件夹".into()
+            }
+        } else {
+            format!(
+                "{} · {}",
+                e.path
+                    .extension()
+                    .map(|v| v.to_string_lossy().to_uppercase())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "文件".into()),
+                e.size_label()
+            )
+        };
+        let mut item = row()
+            .key(format!("result-{pos}"))
+            .w_full()
+            .h(56.)
+            .center_y()
+            .gap(9.)
+            .radius(8.)
+            .hover(t.selected)
+            .fill(if active { t.selected } else { t.panel })
+            .child(el().size(3., 46.).radius(2.).fill(if active {
+                rgb(brand::BRAND)
+            } else {
+                t.panel
+            }))
+            .child(icon(glyph(e), 20.).color(color))
+            .child(
+                col()
+                    .grow(1.)
+                    .gap(2.)
+                    .child(title(s, t, e))
+                    .child(t.small(sub)),
+            )
+            .on_press(move |s, tx| {
+                if s.selected != pos {
+                    s.selected = pos;
+                    s.update_preview();
+                }
+                if tx.double_click {
+                    if s.entries[i].kind == Kind::Folder {
+                        s.enter_dir(tx)
+                    } else {
+                        s.open(tx)
+                    }
+                }
+                tx.focus("search", false);
+            });
+        if active && e.kind == Kind::Folder {
+            item = item.child(t.touch(&ARROW_FORWARD, "进入目录", Launcher::enter_dir));
+        }
+        list = list.child(item);
+    }
+    if b.offset + s.hits.len() < b.total() {
+        list = list.child(t.button("下一页", |s, tx| {
+            if let Some(b) = &s.browser {
+                s.dir_page(b.offset + PAGE_SIZE, tx)
+            }
+        }));
+    }
+    let show = b.expanded && s.selected_hit().is_some();
+    let left = if show {
+        col().w(s.page_size().0 * 0.44)
+    } else {
+        col().grow(1.)
+    };
+    let mut body = row().grow(1.).w_full().child(left.h_full().child(list));
+    if show && let Some(&i) = s.selected_hit() {
+        body = body.child(el().w(1.).h_full().fill(t.line)).child(details(
+            s,
+            t,
+            &s.entries[i],
+            motion,
+        ));
+    }
+    let mut footer = row()
+        .key("footer")
+        .w_full()
+        .h(39.)
+        .px(14.)
+        .gap(14.)
+        .center()
+        .fill(t.bg)
+        .child(t.hint("←", "上一级").on_press(Launcher::parent_dir))
+        .child(t.hint("→", "进入目录").on_press(Launcher::enter_dir))
+        .child(t.hint("↑ ↓", "选择"))
+        .child(
+            t.hint(&s.prefs.keys[2], "预览")
+                .on_press(Launcher::toggle_preview),
+        )
+        .child(t.hint("Enter", "系统打开").on_press(Launcher::open))
+        .child(t.hint("Esc", "退出目录浏览").on_press(Launcher::exit_dir));
+    if s.failed || !s.notice.is_empty() || s.copy_feedback.is_some() {
+        footer = footer.child(status(s, t))
+    } else if b.listing.partial {
+        footer = footer.child(t.small("部分项目不可读"))
+    }
+    col()
+        .w_full()
+        .grow(1.)
+        .child(body)
+        .child(t.rule())
+        .child(footer)
 }

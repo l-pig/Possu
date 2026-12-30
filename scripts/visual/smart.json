@@ -1,0 +1,15 @@
+{"events":[
+{"type":"key","name":"Down"},
+{"type":"key","name":"Enter"},
+{"type":"check-open","index":0},
+{"type":"key","name":"Up"},
+{"type":"key","name":"Ctrl-C"},
+{"type":"check-transform","active":false,"text":"15*36+20","copied":"560"},
+{"type":"key","name":"Tab"},
+{"type":"check-transform","active":true,"text":"15*36+20","result":"560"},
+{"type":"key","name":"Esc"},
+{"type":"type","text":"2023-11-15T06:13:20.123+08:00"},
+{"type":"key","name":"Tab"},
+{"type":"key","name":"Ctrl-C"},
+{"type":"check-transform","active":false,"text":"2023-11-15T06:13:20.123+08:00","copied":"1700000000123"}
+]}

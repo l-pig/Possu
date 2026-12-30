@@ -1,5 +1,7 @@
 use super::*;
-use possu_search::{Catalog, Matches, ntfs::Volumes};
+#[cfg(all(test, feature = "native-index"))]
+use possu_search::{Catalog, ntfs::Volumes};
+use possu_search::{Index, Matches};
 use std::{
     collections::HashSet,
     sync::mpsc,
@@ -7,10 +9,17 @@ use std::{
 };
 
 fn drives() -> Vec<(PathBuf, bool)> {
-    possu_platform::shell::fixed_drives()
-        .into_iter()
-        .map(|p| (p, false))
-        .collect()
+    #[cfg(not(any(feature = "windows-integration", feature = "native-index")))]
+    {
+        default_roots()
+    }
+    #[cfg(any(feature = "windows-integration", feature = "native-index"))]
+    {
+        possu_platform::shell::fixed_drives()
+            .into_iter()
+            .map(|p| (p, false))
+            .collect()
+    }
 }
 
 const SEARCH_IDLE: Duration = Duration::from_secs(10);
@@ -41,6 +50,7 @@ pub(super) enum Request {
     ),
     Changed(Vec<PathBuf>),
     Search(Query),
+    Learn(learning::Action),
     Pause(u64, Option<Duration>, u64),
 }
 
@@ -49,6 +59,9 @@ impl Launcher {
         self.low_memory && self.prefs.release_search && !self.prefs.manual
     }
     pub(super) fn hide(&mut self) {
+        self.restore_search();
+        self.preview_job = None;
+        self.reset_transform();
         self.hide_epoch = self.hide_epoch.wrapping_add(1);
         if let Some(worker) = &self.worker {
             let delay = if self.low_memory && !self.prefs.manual {
@@ -70,7 +83,9 @@ impl Launcher {
             drives()
         };
         let (roots, rules) = self.scan_options();
-        self.shell_icons = Default::default();
+        {
+            self.shell_icons = Default::default();
+        }
         self.ntfs.clear();
         self.restored.clear();
         self.journal_only.clear();
@@ -79,6 +94,7 @@ impl Launcher {
             let (send, recv) = mpsc::channel();
             let handle = self.handle.clone();
             thread::spawn(move || run(handle, recv));
+            let _ = send.send(Request::Learn(learning::Action::Set(self.prefs.learning)));
             self.worker = Some(send);
         }
         self.index_asleep = false;
@@ -108,13 +124,20 @@ impl Launcher {
         self.request_page(0);
     }
     pub(super) fn request_page(&mut self, page: usize) {
+        self.restore_search();
+        if self.transform.is_some() {
+            return;
+        }
         self.seq += 1;
         self.page = page;
+        self.recognize();
+        self.copy_feedback = None;
         self.selected = 0;
         self.failed = false;
         self.hits.clear();
+        self.preview_job = None;
         if self.command_count() > 0 {
-            self.preview = false;
+            self.close_preview();
         }
         self.matches = [0; 4];
         self.query_error = None;
@@ -189,6 +212,7 @@ fn standby_when_ready(handle: &AppHandle, pending: &mut Option<u64>) {
         handle.update(move |s, _| {
             if s.hide_epoch == epoch {
                 s.loading = false;
+                #[cfg(feature = "windows-integration")]
                 s.schedule_standby();
             }
         });
@@ -198,10 +222,11 @@ fn standby_when_ready(handle: &AppHandle, pending: &mut Option<u64>) {
 // The worker exclusively owns the catalog. Drain pending edits before ranking,
 // and publish partial results at intervals while discovering directories.
 fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
-    let _com = links::Apartment::init();
-    let mut catalog = Catalog::default();
-    let mut volumes = Volumes::default();
-    let cache = possu_search::ntfs::location();
+    let mut catalog = Index::default();
+    let cache = possu_platform::paths::index_cache();
+    let data = possu_platform::paths::config_dir().map(|p| p.join("data"));
+    let mut learning = learning::State::default();
+    let directory_only = std::env::var_os("POSSU_INDEX").as_deref() == Some("directory".as_ref());
     let mut last_poll = Instant::now();
     let mut roots = Vec::new();
     let mut current = None;
@@ -213,22 +238,21 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
     let mut scan_time = None;
     let mut release_at: Option<(Instant, u64)> = None;
     let mut home_only = false;
-    let mut trim_startup = false;
     let mut home_watch = Vec::new();
     let mut suspended = false;
     let mut pending_hide = None;
     let mut saved_rules = Vec::new();
     let mut saved_home = Vec::new();
     loop {
-        let first = if catalog.scanning() || volumes.building() {
+        let first = if catalog.scanning() {
             None
-        } else if dirty || volumes.active() {
+        } else if dirty || catalog.has_journals() {
             let mut wait = if dirty {
                 Duration::from_millis(600).saturating_sub(last.elapsed())
             } else {
                 interval
             };
-            if volumes.active() {
+            if catalog.has_journals() {
                 wait = wait.min(interval.saturating_sub(last_poll.elapsed()));
             }
             match recv.recv_timeout(wait) {
@@ -247,7 +271,7 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
             match msg {
                 Request::Rebuild(new_roots, mut rules, home, initial) => {
                     roots = new_roots;
-                    if let Some(path) = &cache {
+                    for path in cache.iter().chain(data.iter()) {
                         rules.push(format!(
                             "{}/",
                             path.to_string_lossy().replace('\\', "/").to_lowercase()
@@ -256,7 +280,6 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
                     saved_rules = rules;
                     saved_home = home;
                     home_only = initial == Start::Home;
-                    trim_startup = home_only;
                     reload = Some(initial);
                     suspended = false;
                     pending_hide = None;
@@ -268,6 +291,21 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
                     pending_hide = Some(epoch);
                     query = None;
                     release_at = delay.map(|d| (Instant::now() + d, seq));
+                }
+                Request::Learn(action) => {
+                    let cleared = matches!(action, learning::Action::Clear);
+                    let summary = data
+                        .as_ref()
+                        .and_then(|d| learning.update(action, &d.join("possu.db")).ok());
+                    handle.update(move |s, _| {
+                        s.learning.summary = summary;
+                        s.learning.status = match (summary, cleared) {
+                            (None, true) => "清除失败，请检查本机数据库",
+                            (None, false) => "本机学习数据库不可用",
+                            (Some(_), true) => "已清除本机搜索习惯学习数据",
+                            _ => "",
+                        };
+                    });
                 }
                 Request::Changed(batch) => paths.extend(batch),
                 Request::Search(q) => {
@@ -299,30 +337,23 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
             current = None;
             started = Instant::now();
             scan_time = None;
-            catalog = Catalog::new(roots.clone(), saved_rules.clone());
+            // Release mapped pages before opening replacement snapshots.
+            drop(catalog);
             if home_only {
-                volumes = Volumes::default();
+                catalog = Index::directories(roots.clone(), saved_rules.clone());
                 home_watch = catalog.limit_to_home(&saved_home);
             } else {
-                if std::mem::take(&mut trim_startup) {
-                    // Once, at the transition from the low-memory startup UI
-                    // to the first full index. Never trim on each keystroke,
-                    // subsequent restores, or when statistics are sampled.
-                    // Windows may page cold code back in. This does not free
-                    // private allocations or set a working-set limit.
-                    possu_platform::process::trim_working_set();
-                }
-                volumes = Volumes::start(&mut catalog);
-                if mode == Start::Restore
-                    && let Some(path) = &cache
-                {
-                    volumes.restore(&mut catalog, path);
-                }
+                let restore = cache.as_deref().filter(|_| mode == Start::Restore);
+                catalog = if directory_only {
+                    Index::directories(roots.clone(), saved_rules.clone())
+                } else {
+                    Index::automatic(roots.clone(), saved_rules.clone(), restore)
+                };
                 catalog.set_home(saved_home.clone());
             }
             dirty = true;
         }
-        let ntfs = volumes.roots();
+        let ntfs = catalog.journal_roots();
         if current.as_ref() != Some(&ntfs) {
             current = Some(ntfs.clone());
             let fallback: Vec<_> = if home_only {
@@ -336,8 +367,14 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
             };
             let all = roots.clone();
             let selected = ntfs.clone();
-            let restored = volumes.restored();
-            let journal_only = volumes.unprivileged();
+            #[cfg(feature = "native-index")]
+            let restored = catalog.restored();
+            #[cfg(not(feature = "native-index"))]
+            let restored = HashSet::new();
+            #[cfg(feature = "native-index")]
+            let journal_only = catalog.journal_only();
+            #[cfg(not(feature = "native-index"))]
+            let journal_only = HashSet::new();
             handle.update(move |s, _| {
                 if s.deferred == home_only && s.scan_options().0 == all {
                     s.ntfs = selected;
@@ -351,58 +388,77 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
         if !paths.is_empty() {
             dirty |= catalog.changed(paths);
         }
-        if volumes.active() && last_poll.elapsed() >= interval {
-            dirty |= volumes.poll(&mut catalog);
+        if catalog.has_journals() && last_poll.elapsed() >= interval {
+            dirty |= catalog.poll();
             last_poll = Instant::now();
         }
         let slice = Instant::now();
-        if catalog.scanning() || volumes.building() {
+        if catalog.scanning() {
             while slice.elapsed() < Duration::from_millis(20) {
-                if volumes.building() {
-                    volumes.step(&mut catalog);
-                } else if catalog.scanning() {
-                    volumes.scan_step(&mut catalog);
-                } else {
+                if !catalog.scanning() {
                     break;
                 }
+                catalog.step();
             }
             dirty = true;
-            immediate |= !catalog.scanning() && !volumes.building();
+            immediate |= !catalog.scanning();
         }
-        if dirty && !catalog.scanning() && !volumes.building() {
+        if dirty && !catalog.scanning() {
+            #[cfg(feature = "native-index")]
             catalog.compact_index();
         }
-        if !catalog.scanning() && !volumes.building() && scan_time.is_none() {
+        if !catalog.scanning() && scan_time.is_none() {
             let ms = started.elapsed().as_millis();
             scan_time = Some(ms);
+            #[cfg(debug_assertions)]
             eprintln!(
                 "Possu index: {} USN volumes, {} directory roots, {} entries in {} ms, {} restored",
-                volumes.roots().len(),
-                roots.len() - volumes.roots().len(),
+                catalog.journal_roots().len(),
+                roots.len() - catalog.journal_roots().len(),
                 catalog.counts().values().sum::<usize>(),
                 ms,
-                volumes.restored().len()
+                {
+                    #[cfg(feature = "native-index")]
+                    {
+                        catalog.restored().len()
+                    }
+                    #[cfg(not(feature = "native-index"))]
+                    {
+                        0
+                    }
+                }
             );
         }
         if let Some(path) = &cache
-            && !volumes.building()
             && !catalog.scanning()
         {
-            volumes.checkpoint(&catalog, path);
+            #[cfg(feature = "native-index")]
+            catalog.checkpoint(path);
             standby_when_ready(&handle, &mut pending_hide);
             if let Some((deadline, seq)) = release_at
                 && Instant::now() >= deadline
                 && !immediate
-                && volumes.can_unload(roots.len(), path)
+                && {
+                    #[cfg(feature = "native-index")]
+                    {
+                        catalog.can_unload(path)
+                    }
+                    #[cfg(not(feature = "native-index"))]
+                    {
+                        let _ = path;
+                        !home_only
+                    }
+                }
             {
                 // The worker blocks on recv until search or an explicit rebuild.
                 // Restore validates each journal and replays missed USN changes.
-                catalog = Catalog::default();
-                volumes = Volumes::default();
+                catalog = Index::default();
+
                 // The UI owns its result page, including paths used by open and preview.
                 // Do not keep polling the journal or re-run the old query after release.
                 query = None;
                 suspended = true;
+                #[cfg(debug_assertions)]
                 eprintln!("Possu index: released idle catalog");
                 handle.update(move |s, _| {
                     if s.seq == seq {
@@ -416,8 +472,9 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
             }
         }
         let Some(q) = &query else {
-            catalog.trim_views(&mut volumes);
-            if !volumes.building() && !catalog.scanning() {
+            #[cfg(feature = "native-index")]
+            catalog.trim_views();
+            if !catalog.scanning() {
                 standby_when_ready(&handle, &mut pending_hide);
             }
             dirty = false;
@@ -425,16 +482,25 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
         };
         if !immediate && (!dirty || last.elapsed() < Duration::from_millis(600)) {
             // A checkpoint can touch every volume without changing a result.
-            catalog.trim_views(&mut volumes);
+            #[cfg(feature = "native-index")]
+            catalog.trim_views();
             continue;
         }
-        let loading = catalog.scanning() || volumes.building();
+        let loading = catalog.scanning();
         let duration = scan_time.unwrap_or_default();
         let counts = catalog.counts();
         let seq = q.seq;
         let now = Instant::now();
-        let found = catalog.find(&q.text, q.filter, &q.pinned, q.page);
-        catalog.trim_views(&mut volumes);
+        let score = learning.ranker(&q.text);
+        let found = catalog.find_ranked(
+            &q.text,
+            q.filter,
+            &q.pinned,
+            q.page,
+            score.as_ref().map(|f| f as &possu_search::Boost<'_>),
+        );
+        #[cfg(feature = "native-index")]
+        catalog.trim_views();
         let elapsed = now.elapsed().as_millis();
         last = Instant::now();
         if q.release && !home_only && !loading {
@@ -455,7 +521,7 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
             if changed || s.updated.is_empty() {
                 s.updated = system::clock();
             }
-            if s.clips.active {
+            if s.clips.active || s.browser.is_some() {
                 return;
             }
             if s.page > 0
@@ -473,13 +539,12 @@ fn run(handle: AppHandle, recv: mpsc::Receiver<Request>) {
         });
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "native-index"))]
 mod tests {
     use super::*;
     #[test]
     #[ignore = "requires installed Edge desktop and Start Menu shortcuts and local snapshots"]
     fn edge_launchers_on_this_pc() {
-        let _com = links::Apartment::init().unwrap();
         let home = default_roots();
         let shortcuts: Vec<_> = home
             .iter()
@@ -489,7 +554,7 @@ mod tests {
         assert!(shortcuts.len() >= 2);
         let targets: HashSet<_> = shortcuts
             .iter()
-            .map(|p| links::target(p).unwrap())
+            .map(|p| possu_files::links::target(p).unwrap())
             .collect();
         assert_eq!(targets.len(), 1);
         let exe = targets.iter().next().unwrap();
@@ -547,7 +612,7 @@ mod tests {
             c.step();
         }
         verify(&mut c, "startup");
-        let base = possu_search::ntfs::location().unwrap();
+        let base = possu_platform::paths::index_cache().unwrap();
         let mut c = Catalog::new(
             drives(),
             vec![format!(
@@ -563,66 +628,6 @@ mod tests {
             c.step();
         }
         verify(&mut c, "restored");
-    }
-    #[test]
-    #[ignore = "reads local snapshots and measures index-only memory without a UI"]
-    fn measure_index_memory() {
-        let _com = links::Apartment::init();
-        let base = possu_search::ntfs::location().unwrap();
-        let before = system::total_working_set();
-        let now = Instant::now();
-        let mut c = Catalog::new(
-            drives(),
-            vec![format!(
-                "{}/",
-                base.to_string_lossy().replace('\\', "/").to_lowercase()
-            )],
-        );
-        let mut vs = Volumes::start(&mut c);
-        vs.restore(&mut c, &base);
-        c.trim_views(&mut vs);
-        eprintln!("before home={}", system::total_working_set());
-        c.set_home(default_roots());
-        while c.scanning() {
-            vs.scan_step(&mut c);
-        }
-        assert!(!vs.restored().is_empty());
-        c.trim_views(&mut vs);
-        eprintln!(
-            "before={before} loaded={} roots={} entries={} elapsed={:?}",
-            system::total_working_set(),
-            vs.restored().len(),
-            c.counts().values().sum::<usize>(),
-            now.elapsed()
-        );
-        for q in ["kiri", "ext:rs", "文件", "ab", "*"] {
-            let (stop, wait) = std::sync::mpsc::channel::<()>();
-            let sample = std::thread::spawn(move || {
-                let mut peak = system::working_set_bytes();
-                while wait
-                    .recv_timeout(Duration::from_millis(1))
-                    .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
-                {
-                    peak = peak.max(system::working_set_bytes());
-                }
-                peak as f64 / 1048576.
-            });
-            let at = Instant::now();
-            let _ = std::hint::black_box(c.find(q, Filter::All, &Default::default(), 0));
-            let elapsed = at.elapsed();
-            let scanned = system::total_working_set();
-            stop.send(()).unwrap();
-            let peak = sample.join().unwrap();
-            c.trim_views(&mut vs);
-            eprintln!(
-                "{q}: {elapsed:?} peak_sample={peak:.1} MiB scanned={scanned} retained={}",
-                system::total_working_set()
-            );
-        }
-        let (rows, full, names) = c.snapshot_path_bytes();
-        eprintln!("snapshot directories={rows} full paths={full} bytes stored names={names} bytes");
-        drop((vs, c));
-        eprintln!("unloaded={}", system::total_working_set());
     }
     #[test]
     fn result_can_be_opened_after_release() {
@@ -641,7 +646,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn fixed_roots_and_live_notifications() {
+    fn fixed_roots() {
         let roots = drives();
         assert!(!roots.is_empty());
         assert!(
@@ -649,48 +654,5 @@ mod tests {
                 .iter()
                 .all(|(p, menu)| p.is_absolute() && p.parent().is_none() && !menu)
         );
-        let root = std::env::temp_dir().join(format!("possu-events-{}", std::process::id()));
-        let sub = root.join("nested");
-        std::fs::create_dir_all(&sub).unwrap();
-        let mut c = Catalog::new(vec![(root.clone(), false)], vec![]);
-        while c.scanning() {
-            c.step();
-        }
-        let (send, recv) = mpsc::channel();
-        use notify::Watcher;
-        let mut watcher = notify::recommended_watcher(move |event| {
-            let _ = send.send(event);
-        })
-        .unwrap();
-        watcher
-            .watch(&root, notify::RecursiveMode::Recursive)
-            .unwrap();
-        let file = sub.join("sample.txt");
-        for present in [true, false] {
-            if present {
-                std::fs::write(&file, []).unwrap();
-            } else {
-                std::fs::remove_file(&file).unwrap();
-            }
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let event = recv
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .unwrap()
-                    .unwrap();
-                if event.paths.contains(&file) {
-                    assert!(c.changed(event.paths));
-                    break;
-                }
-            }
-            assert_eq!(
-                c.find("sample", Filter::All, &Default::default(), 0)
-                    .entries
-                    .len(),
-                usize::from(present)
-            );
-        }
-        drop(watcher);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

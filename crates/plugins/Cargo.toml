@@ -1,0 +1,22 @@
+[package]
+name = "possu-plugins"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+chrono = {version="0.4.45",default-features=false,features=["clock","std"]}
+regex = "1"
+croner = "3"
+quick-xml = "0.41"
+possu-core.workspace = true
+possu-sdk = {path="../sdk"}
+wasmi = {version="0.46",default-features=false,features=["std"]}
+base64 = "0.22"
+sha2 = "0.10"
+serde_json = "1"
+percent-encoding = "2"
+[dev-dependencies]
+tempfile = "3"
+possu-platform.workspace = true
+wat = "1"

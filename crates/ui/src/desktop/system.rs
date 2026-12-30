@@ -1,19 +1,12 @@
 use super::*;
 use integration::Action;
-use notify::Watcher;
 use std::time::Duration;
 
-#[derive(Clone, Copy)]
-pub(super) enum CaptureMode {
-    Screenshot,
-    Recordings,
-    Sampler,
-    Ruler,
-}
+pub(super) use crate::commands::Command as CaptureMode;
 
 pub fn chord(e: &KeyEvent) -> Option<String> {
     let mut out = String::new();
-    if e.mods.ctrl || e.mods.cmd {
+    if e.mods.ctrl || (e.mods.cmd && !e.logo) {
         out.push_str("Ctrl+")
     }
     if e.mods.alt {
@@ -35,15 +28,33 @@ pub fn chord(e: &KeyEvent) -> Option<String> {
     }
     Some(out)
 }
-#[cfg(test)]
-pub fn working_set_bytes() -> usize {
-    possu_platform::process::memory().map_or(0, |m| m.total_ws as usize)
-}
-#[cfg(test)]
-pub fn total_working_set() -> String {
-    format!("{:.1} MiB", working_set_bytes() as f64 / 1048576.)
-}
 pub use possu_platform::time::clock;
+
+fn search_size(preview: bool, work_area: Option<(f32, f32)>) -> (f32, f32) {
+    let width: f32 = if preview { 880. } else { 760. };
+    let height: f32 = 560.;
+    match work_area {
+        Some((w, h)) if w > 32. && h > 48. => (width.min(w - 32.), height.min(h - 48.)),
+        _ => (width, height),
+    }
+}
+
+// Only the first focus loss after starting a screenshot belongs to the
+// handoff. A finished child must not suppress an unrelated later blur.
+pub(super) enum CaptureHandoff {
+    Started(std::process::Child),
+    #[cfg(feature = "visual-test")]
+    Fixture,
+}
+impl CaptureHandoff {
+    pub(super) fn active(self) -> bool {
+        match self {
+            Self::Started(mut child) => matches!(child.try_wait(), Ok(None)),
+            #[cfg(feature = "visual-test")]
+            Self::Fixture => true,
+        }
+    }
+}
 
 impl Launcher {
     pub(super) fn page_size(&self) -> (f32, f32) {
@@ -51,17 +62,12 @@ impl Launcher {
             (1024., 760.)
         } else if self.clips.active {
             (720., 476.)
-        } else if self.preview {
-            (880., 512.)
         } else {
-            (680., 516.)
+            search_size(self.preview, self.work_area)
         }
     }
     pub(super) fn sync_size(&self, tx: &mut Tx) {
         tx.resize_window(self.page_size());
-    }
-    pub(super) fn screenshot(&mut self) {
-        self.start_capture(CaptureMode::Screenshot);
     }
     pub(super) fn start_capture(&mut self, mode: CaptureMode) {
         if crate::visual() && std::env::var_os("POSSU_LIVE_FIXTURE").is_none() {
@@ -71,7 +77,16 @@ impl Launcher {
         if matches!(mode, CaptureMode::Screenshot) {
             if crate::visual() {
                 self.notice = "fixture-capture";
-            } else if !screen_clip(mode) {
+                #[cfg(feature = "visual-test")]
+                {
+                    self.capture_handoff = Some(CaptureHandoff::Fixture);
+                }
+            } else if let Some(child) =
+                possu_platform::screens::resolve(mode).and_then(|t| t.spawn().ok())
+            {
+                self.capture_handoff = Some(CaptureHandoff::Started(child));
+            } else {
+                self.capture_handoff = None;
                 self.notice = "无法启动 Possu 截图";
                 self.handle.show();
             }
@@ -96,6 +111,7 @@ impl Launcher {
                 if tx.window_visible() || !screen_clip(mode) {
                     s.show(tx);
                     s.notice = match mode {
+                        CaptureMode::Clipboard => "无法打开剪贴板",
                         CaptureMode::Recordings => "无法打开录屏历史",
                         CaptureMode::Screenshot => "无法启动 Possu 截图",
                         CaptureMode::Sampler => "无法启动 Possu 取色器",
@@ -108,11 +124,12 @@ impl Launcher {
         });
     }
     pub(super) fn show(&mut self, tx: &mut Tx) {
+        self.reset_transform();
         self.hide_epoch = self.hide_epoch.wrapping_add(1);
         self.clear_clips();
         self.settings = None;
         self.cancel_recording();
-        self.preview = false;
+        self.close_preview();
         if !self.prefs.keep_query {
             self.tab = 0;
             self.query.clear();
@@ -128,8 +145,13 @@ impl Launcher {
         if self.mounted {
             return;
         }
+        #[cfg(not(feature = "windows-integration"))]
+        let _ = tx;
         self.mounted = true;
         self.login = integration::login_enabled();
+        if let Some(instance) = &self.instance {
+            instance.wake_with(self.handle.waker());
+        }
         self.retry_shortcuts();
         if self.binding_errors.values().any(|v| *v == "服务尚未就绪") {
             self.handle.update(|s, _| s.retry_shortcuts());
@@ -137,6 +159,11 @@ impl Launcher {
         if self.prefs.tray {
             self.toggle_tray();
         }
+        #[cfg(not(feature = "windows-integration"))]
+        if self.can_hide() && std::env::args_os().any(|a| a == "--background") {
+            self.hide();
+        }
+        #[cfg(feature = "windows-integration")]
         match self.wake {
             standby::Wake::Clipboard(target) => {
                 self.open_clips(tx);
@@ -199,8 +226,8 @@ impl Launcher {
     pub(super) fn desktop_action(&mut self, action: Action, tx: &mut Tx) {
         match action {
             Action::Search => self.show(tx),
-            Action::Clipboard => self.open_clips(tx),
-            Action::Screenshot => self.screenshot(),
+            Action::Command(crate::commands::Command::Clipboard) => self.open_clips(tx),
+            Action::Command(tool) => self.start_capture(tool),
             Action::Settings | Action::Index => {
                 if tx.window_visible() {
                     self.handle.show();
@@ -247,49 +274,9 @@ impl Launcher {
         if roots.is_empty() {
             return;
         }
-        let (send, recv) = std::sync::mpsc::sync_channel(32768);
-        let overflow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let lost = overflow.clone();
-        let Ok(mut watcher) = notify::recommended_watcher(move |event| {
-            if send.try_send(event).is_err() {
-                lost.store(true, std::sync::atomic::Ordering::Release);
-            }
-        }) else {
-            return;
-        };
-        let mut any = false;
-        for (p, menu) in roots {
-            let ok = watcher
-                .watch(
-                    p,
-                    if self.deferred && !menu {
-                        notify::RecursiveMode::NonRecursive
-                    } else {
-                        notify::RecursiveMode::Recursive
-                    },
-                )
-                .is_ok();
-            any |= ok;
-            self.watch_incomplete |= !ok;
-        }
-        if !any {
-            return;
-        }
-        self.watcher = Some(watcher);
         let handle = self.handle.clone();
-        thread::spawn(move || {
-            while let Ok(first) = recv.recv() {
-                thread::sleep(Duration::from_millis(400));
-                let mut full = overflow.swap(false, std::sync::atomic::Ordering::AcqRel);
-                let mut paths = std::collections::HashSet::new();
-                for event in std::iter::once(first).chain(recv.try_iter().take(32768)) {
-                    match event {
-                        Ok(event) if !event.need_rescan() && !event.paths.is_empty() => {
-                            paths.extend(event.paths)
-                        }
-                        _ => full = true,
-                    }
-                }
+        self.watcher =
+            possu_search::watch::Subscription::start(roots, self.deferred, move |paths, full| {
                 handle.update(move |s, _| {
                     if full || s.watched.iter().any(|p| paths.contains(p)) {
                         // Avoid restarting a large scan indefinitely on busy volumes.
@@ -301,8 +288,8 @@ impl Launcher {
                         let _ = worker.send(index::Request::Changed(paths.into_iter().collect()));
                     }
                 });
-            }
-        });
+            });
+        self.watch_incomplete = self.watcher.as_ref().is_none_or(|w| w.incomplete);
     }
 }
 
@@ -315,18 +302,29 @@ pub(super) fn shortcut_reason(error: &cpui_desktop::Error) -> &'static str {
     }
 }
 pub(super) fn screen_clip(mode: CaptureMode) -> bool {
-    std::env::current_exe()
-        .and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg(match mode {
-                    CaptureMode::Recordings => "--possu-recordings",
-                    CaptureMode::Screenshot => "--possu-capture",
-                    CaptureMode::Sampler => "--possu-sampler",
-                    CaptureMode::Ruler => "--possu-ruler",
-                })
-                .spawn()
-        })
-        .is_ok()
+    possu_platform::screens::resolve(mode).is_some_and(|tool| tool.launch().is_ok())
 }
 
 pub(super) use possu_platform::shell::shell_open;
+
+#[cfg(test)]
+mod tests {
+    use super::search_size;
+
+    #[test]
+    fn preview_expands_horizontally() {
+        for area in [None, Some((1280., 672.))] {
+            assert_eq!(search_size(false, area), (760., 560.));
+            assert_eq!(search_size(true, area), (880., 560.));
+        }
+    }
+
+    #[test]
+    fn search_fits_logical_work_area() {
+        for preview in [false, true] {
+            assert_eq!(search_size(preview, Some((750., 540.))), (718., 492.));
+        }
+        assert_eq!(search_size(false, Some((1024., 590.))), (760., 542.));
+        assert_eq!(search_size(true, Some((860., 680.))), (828., 560.));
+    }
+}

@@ -1,11 +1,10 @@
 use super::*;
-use clipboard_win::{Clipboard, options::DoClear, raw};
+
 use std::{fs, io};
 
 pub fn root() -> Result<PathBuf, String> {
-    let dir = known_folders::get_known_folder_path(known_folders::KnownFolder::LocalAppData)
+    let dir = crate::paths::config_dir()
         .ok_or("无法读取本地应用目录。")?
-        .join("Possu")
         .join("Records");
     fs::create_dir_all(&dir).map_err(|err| format!("无法打开录屏历史。\n{err}"))?;
     Ok(dir)
@@ -29,12 +28,7 @@ pub fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 pub fn name() -> String {
-    let mut t = SYSTEMTIME::default();
-    unsafe { GetLocalTime(&mut t) };
-    format!(
-        "Possu_Record_{:04}{:02}{:02}_{:02}{:02}{:02}_{:03}.mp4",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
-    )
+    possu_core::time::recording_name(true)
 }
 
 // Only completed MP4s appear in history. Never replace another session's video.
@@ -51,15 +45,10 @@ pub fn commit(dir: &Path, staged: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn copy(hwnd: HWND, path: &Path) -> bool {
-    let Some(s) = path.to_str() else { return false };
-    if !path.is_file() {
-        return false;
-    }
-    let Ok(_guard) = Clipboard::new_attempts_for(hwnd, 10) else {
-        return false;
-    };
-    raw::set_file_list_with(&[s], DoClear).is_ok()
+pub fn copy(path: &Path) -> bool {
+    path.is_file()
+        && possu_clipboard::copy_content(&possu_clipboard::Content::Files(vec![path.to_owned()]))
+            .is_ok()
 }
 
 pub fn save_region(file: &Path, r: Area) {
@@ -92,5 +81,19 @@ mod tests {
         assert!(list(dir).unwrap().is_empty());
         let path = commit(dir, &staging).unwrap();
         assert_eq!(list(dir).unwrap(), [path]);
+    }
+
+    #[test]
+    #[ignore = "uses the Windows recycle bin for a unique temporary test file"]
+    fn restore_temporary_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name());
+        fs::write(&path, b"possu-recovery-test").unwrap();
+        let item = trash2::delete_with_info(&path)
+            .unwrap()
+            .expect("recoverable item");
+        assert!(!path.exists());
+        trash2::os_limited::restore_all([item]).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"possu-recovery-test");
     }
 }

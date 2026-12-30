@@ -1,6 +1,11 @@
 use possu_search::{Entry, Filter, Kind, PAGE_SIZE, SearchMode};
+mod browse;
+mod dialogs;
 mod host;
+#[cfg(feature = "screen-tools")]
+pub use dialogs::{install_error, run_dialog};
 mod motion;
+mod recognition;
 mod widgets;
 use cpui::Color;
 use host::*;
@@ -9,16 +14,20 @@ mod integration;
 use std::{path::PathBuf, thread};
 use widgets::*;
 mod clipboard;
+mod conflicts;
 #[cfg(feature = "visual-test")]
 mod fixtures;
 mod icons;
 mod index;
 mod instance;
-use possu_files::links;
+pub use instance::stop_for_update;
+mod learning;
 mod settings;
 mod shell_icons;
+#[cfg(feature = "windows-integration")]
 mod standby;
 mod system;
+mod transform;
 mod ui;
 
 use possu_platform::shell::default_roots;
@@ -34,13 +43,16 @@ const PAGE: usize = 6;
 struct Launcher {
     clips: clipboard::State,
     mounted: bool,
+    #[cfg(feature = "windows-integration")]
     wake: standby::Wake,
+    instance: Option<cpui_desktop::SingleInstance>,
     hide_epoch: u64,
+    capture_handoff: Option<system::CaptureHandoff>,
     tray: Option<cpui_desktop::Tray>,
     login: bool,
     recording: Option<usize>,
     bindings: std::collections::HashMap<usize, cpui::Shortcut>,
-    watcher: Option<notify::RecommendedWatcher>,
+    watcher: Option<possu_search::watch::Subscription>,
     watched: Vec<PathBuf>,
     ntfs: std::collections::HashSet<PathBuf>,
     restored: std::collections::HashSet<PathBuf>,
@@ -63,17 +75,27 @@ struct Launcher {
     #[cfg(feature = "visual-test")]
     fixture: possu_search::Catalog,
     scan_ms: Option<u128>,
+    learning: learning::Panel,
     settings_error: &'static str,
+    work_area: Option<(f32, f32)>,
+    browser: Option<browse::Browser>,
+    dir_job: Option<std::sync::Arc<()>>,
     preview: bool,
-    generation: u64,
+    preview_job: Option<std::sync::Arc<()>>,
+    preview_size: Option<String>,
+    folder_summary: possu_preview::FolderSummary,
     reading: bool,
     excerpt: String,
     notice: &'static str,
+    copy_feedback: Option<(std::time::Instant, &'static str)>,
     pinned: std::collections::HashSet<PathBuf>,
     elapsed: u128,
     tab: usize,
     handle: AppHandle,
     keys: Option<integration::Keys>,
+    transform: Option<transform::State>,
+    recognition: recognition::State,
+    smart: Vec<possu_plugins::smart::Suggestion>,
     query: TextEdit,
     entries: Vec<Entry>,
     shell_icons: shell_icons::Cache,
@@ -116,6 +138,12 @@ impl Launcher {
     }
 
     fn toggle_preview(&mut self, tx: &mut Tx) {
+        if let Some(b) = &mut self.browser {
+            b.expanded = !b.expanded;
+            self.update_preview();
+            tx.focus("search", false);
+            return;
+        }
         self.preview = !self.preview && self.selected_hit().is_some();
         self.sync_size(tx);
         tx.scroll_into_view(format!("result-{}", self.selected));
@@ -125,35 +153,65 @@ impl Launcher {
 
     fn update_preview(&mut self) {
         self.notice = "";
+        self.copy_feedback = None;
         self.failed = false;
-        self.generation += 1;
-        if self.selected_hit().is_none() {
+        self.dir_job = None;
+        self.preview_job = None;
+        self.preview_size = None;
+        self.folder_summary = Default::default();
+        if self.selected_hit().is_none() && self.browser.is_none() {
             self.preview = false;
         }
         self.excerpt.clear();
-        if !self.preview || self.reading {
+        if self.preview
+            && self.selected_hit().is_some()
+            && self.browser.as_ref().is_none_or(|b| b.expanded)
+        {
+            self.preview_job = Some(std::sync::Arc::new(()));
+            self.start_preview();
+        }
+    }
+
+    fn close_preview(&mut self) {
+        self.restore_search();
+        self.preview = false;
+        self.preview_job = None;
+    }
+
+    // Keep at most one reader. Dropping the old token cancels directory walks
+    // immediately, and coalesces navigation to the most recent selection.
+    fn start_preview(&mut self) {
+        if self.reading || !self.preview {
             return;
         }
-        let Some(&i) = self.selected_hit() else {
+        let (Some(&i), Some(token)) = (self.selected_hit(), self.preview_job.as_ref()) else {
             return;
         };
+        let job = std::sync::Arc::downgrade(token);
         let entry = &self.entries[i];
-        if entry.kind != Kind::File {
-            return;
-        }
         let path = entry.path.clone();
+        let document = entry.kind == Kind::File && !entry.is_shortcut();
         self.reading = true;
-        let generation = self.generation;
         let handle = self.handle.clone();
         thread::spawn(move || {
-            let excerpt = possu_preview::preview(&path);
+            let cancelled = || job.strong_count() == 0;
+            let mut summary = possu_preview::FolderSummary::default();
+            let size = possu_preview::measure_with_summary(&path, cancelled, &mut summary)
+                .unwrap_or_else(|| "—".into());
+            let excerpt = if document && !cancelled() {
+                possu_preview::preview(&path)
+            } else {
+                String::new()
+            };
             handle.update(move |s, _| {
                 s.reading = false;
-                if s.generation == generation {
+                if job.strong_count() != 0 {
+                    s.preview_size = Some(size);
+                    s.folder_summary = summary;
                     s.excerpt = excerpt;
+                    s.preview_job = None;
                 } else {
-                    // Coalesce navigation while the previous file was being read.
-                    s.update_preview();
+                    s.start_preview();
                 }
             });
         });
@@ -164,72 +222,134 @@ impl Launcher {
             return;
         };
         let path = self.entries[i].path.clone();
-        let Some(parent) = path.parent() else { return };
+        let parent = path.parent().unwrap_or(&path);
         tx.focus("search", false);
         match action {
             1 => self.open(tx),
             2 => self.launch(parent),
-            3 => tx.copy_then(path.display().to_string(), |s: &mut Launcher, result, _| {
-                s.notice = if result.is_ok() {
-                    "已复制路径"
-                } else {
-                    "复制失败"
-                };
-            }),
+            3 => tx.copy_then(
+                possu_platform::clipboard::Content::Text(path.display().to_string()),
+                |s: &mut Launcher, result, _| {
+                    let message = if result.is_ok() {
+                        "已复制路径"
+                    } else {
+                        "复制失败"
+                    };
+                    s.copy_feedback = Some((
+                        std::time::Instant::now() + std::time::Duration::from_millis(1600),
+                        message,
+                    ));
+                },
+            ),
             4 => {
-                let dir = if self.entries[i].kind == Kind::Folder {
+                let dir = if self.entries[i].kind == Kind::Folder && !self.entries[i].is_shortcut()
+                {
                     path.as_path()
                 } else {
                     parent
                 };
-                let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-                    self.notice = "无法定位 Windows Terminal";
-                    return;
-                };
-                let terminal = PathBuf::from(local).join("Microsoft/WindowsApps/wt.exe");
-                self.notice = if std::process::Command::new(terminal)
-                    .current_dir(dir)
-                    .args(["-d", "."])
-                    .spawn()
-                    .is_ok()
-                {
-                    "已启动终端"
-                } else {
-                    "无法启动 Windows Terminal"
+                self.notice = match possu_platform::shell::open_terminal(dir) {
+                    Ok(()) => "已启动终端",
+                    Err(possu_platform::shell::TerminalError::Unavailable) => "无法定位终端",
+                    Err(possu_platform::shell::TerminalError::Launch) => "无法启动终端",
                 };
             }
             5 => {
                 if !self.pinned.remove(&path) {
                     self.pinned.insert(path);
                 }
-                self.search();
+                if self.browser.is_none() {
+                    self.search();
+                }
             }
             _ => {}
         }
     }
     fn commands(&self) -> &'static [crate::commands::Command] {
-        if self.tab == 0 && self.page == 0 {
-            crate::commands::matching(&self.query.text)
+        if self.browser.is_none() && self.tab == 0 && self.page == 0 {
+            let results = crate::commands::matching(&self.query.text);
+            if crate::visual()
+                || results
+                    .first()
+                    .is_some_and(|&cmd| possu_platform::screens::resolve(cmd).is_some())
+            {
+                results
+            } else if results.contains(&crate::commands::Command::Clipboard) {
+                &[crate::commands::Command::Clipboard]
+            } else {
+                &[]
+            }
         } else {
             &[]
         }
     }
     fn command_count(&self) -> usize {
-        self.commands().len()
+        self.commands().len() + self.smart.len()
     }
     fn selected_hit(&self) -> Option<&usize> {
+        if self
+            .browser
+            .as_ref()
+            .is_some_and(|b| b.listing.children.is_empty())
+        {
+            return Some(&0);
+        }
         self.hits
             .get(self.selected.checked_sub(self.command_count())?)
     }
+    fn smart_action(&mut self, tx: &mut Tx, close: bool) {
+        let Some(item) = self.smart.get(self.selected) else {
+            return;
+        };
+        if close && item.tool == "url" {
+            if !crate::visual() {
+                let url = match item.value.parse::<std::net::IpAddr>() {
+                    Ok(std::net::IpAddr::V4(ip)) => format!("http://{ip}"),
+                    Ok(std::net::IpAddr::V6(ip)) => format!("http://[{ip}]"),
+                    Err(_) => item.value.clone(),
+                };
+                self.launch(std::path::Path::new(&url));
+            }
+            return;
+        }
+        let ok = tx.copy(&item.value).is_ok();
+        if ok && close {
+            self.dismiss(tx);
+        } else {
+            self.copy_feedback = Some((
+                std::time::Instant::now() + std::time::Duration::from_millis(1600),
+                if ok {
+                    "已复制结果"
+                } else {
+                    "复制失败"
+                },
+            ));
+        }
+    }
+    fn smart_preview(&mut self, tx: &mut Tx) {
+        let Some(item) = self.smart.get_mut(self.selected) else {
+            return;
+        };
+        if item.alternate.is_some() || item.tab.is_some() {
+            item.toggle();
+            self.copy_feedback = None;
+        } else if item.swatch.is_some() {
+            self.selected = (self.selected + 1) % self.smart.len();
+            self.update_preview();
+        } else {
+            let tool = item.tool;
+            self.open_transform(tool, tx);
+        }
+    }
     fn open(&mut self, tx: &mut Tx) {
-        use crate::commands::Command;
-        if let Some(cmd) = self.commands().get(self.selected) {
+        if self.selected < self.smart.len() {
+            self.smart_action(tx, true);
+            return;
+        }
+        if let Some(&cmd) = self.commands().get(self.selected) {
             match cmd {
-                Command::Screenshot => self.screenshot(),
-                Command::Recordings => self.start_capture(system::CaptureMode::Recordings),
-                Command::Clipboard => self.open_clips(tx),
-                Command::Ruler => self.start_capture(system::CaptureMode::Ruler),
-                Command::Sampler => self.start_capture(system::CaptureMode::Sampler),
+                crate::commands::Command::Clipboard => self.open_clips(tx),
+                tool => self.start_capture(tool),
             }
             return;
         }
@@ -241,7 +361,31 @@ impl Launcher {
             tx.opened.push(self.entries[i].path.clone());
             return;
         }
-        self.launch(&self.entries[i].path.clone());
+        let path = self.entries[i].path.clone();
+        self.failed = !system::shell_open(&path);
+        if self.failed {
+            return;
+        }
+        // Only a successful result activation can teach the ranker. Other shell
+        // actions (URLs, shortcuts, reveal in folder) use launch() separately.
+        if self.browser.is_none()
+            && self.prefs.learning == learning::Mode::Active
+            && self.search_mode == SearchMode::Text
+            && self.query.text.len() <= 256
+            && self.smart.is_empty()
+            && self.commands().is_empty()
+            && (self.tab == 0 && self.page == 0
+                || possu_plugins::smart::recognize(&self.query.text).is_empty())
+            && let Some(worker) = &self.worker
+        {
+            let _ = worker.send(index::Request::Learn(learning::Action::Open(
+                self.query.text.clone(),
+                path,
+            )));
+        }
+        if self.can_hide() {
+            self.hide();
+        }
     }
 
     fn launch(&mut self, target: &std::path::Path) {
@@ -287,8 +431,15 @@ impl Launcher {
     }
 
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.clips.bin_open() {
+            self.bin_key(event, tx);
+            return true;
+        }
         if self.settings.is_some() {
             return false;
+        }
+        if self.transform.is_some() {
+            return self.transform_key(event, tx);
         }
         let chord = system::chord(event);
         if chord.as_deref() == Some("Ctrl+,") {
@@ -314,23 +465,45 @@ impl Launcher {
         if self.clips.active {
             return self.clip_key(event, tx);
         }
+        if self.browse_key(event, tx) {
+            return true;
+        }
         let n = self.hits.len() + self.command_count();
         if let Some(key) = chord {
+            if key == "Ctrl+V" && self.browser.is_none() {
+                self.paste_qr();
+                return false;
+            }
             if let Some(index) = ["Ctrl+0", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"]
                 .iter()
                 .position(|k| *k == key)
             {
+                self.restore_search();
                 self.select_tab(index, tx);
                 return true;
+            }
+            if self.selected < self.smart.len() {
+                if key == "Ctrl+C" && !tx.query_selected {
+                    self.smart_action(tx, false);
+                    return true;
+                }
+                if key == self.prefs.keys[2] {
+                    self.smart_preview(tx);
+                    return true;
+                }
             }
             if self.prefs.keys[2] == key {
                 self.toggle_preview(tx);
                 return true;
             }
+            // Let CPUI copy the selected query text before invoking a result action.
+            if key == "Ctrl+C" && tx.query_selected {
+                return false;
+            }
             for i in 0..4 {
                 if !self.prefs.disabled_keys[i]
                     && self.prefs.keys[i + 3] == key
-                    && (i != 1 || self.preview)
+                    && (i != 1 || self.selected_hit().is_some())
                 {
                     self.perform(i + 2, tx);
                     return true;
@@ -343,16 +516,30 @@ impl Launcher {
             Key::Up if n > 0 => self.selected = (self.selected + n - 1) % n,
             Key::PageDown => self.next_page(tx),
             Key::PageUp => self.previous_page(tx),
-            Key::Text(k) if self.preview && k.len() == 1 && ("1"..="5").contains(&k.as_str()) => {
+            Key::Text(k)
+                if self.preview
+                    && self
+                        .browser
+                        .as_ref()
+                        .is_none_or(|b| b.expanded && !tx.editing_query)
+                    && k.len() == 1
+                    && ("1"..="5").contains(&k.as_str()) =>
+            {
                 self.perform((k.as_bytes()[0] - b'0') as usize, tx)
             }
             Key::Escape if self.query_error.is_some() => self.clear(tx),
             Key::Escape if self.preview => self.toggle_preview(tx),
             Key::Escape if self.tab != 0 => self.select_tab(0, tx),
             Key::Escape => self.dismiss(tx),
-            Key::Function(2) => self.start_capture(system::CaptureMode::Sampler),
+            Key::Function(2) if cfg!(feature = "windows-integration") => {
+                self.start_capture(system::CaptureMode::Sampler)
+            }
             Key::Function(4)
-                if !event.mods.alt && !event.mods.ctrl && !event.mods.shift && !event.logo =>
+                if cfg!(feature = "windows-integration")
+                    && !event.mods.alt
+                    && !event.mods.ctrl
+                    && !event.mods.shift
+                    && !event.logo =>
             {
                 self.start_capture(system::CaptureMode::Ruler)
             }
@@ -371,48 +558,78 @@ impl Launcher {
 }
 
 pub fn run() {
-    let mut session = standby::Session::default();
-    let background = std::env::args_os().any(|a| a == "--background");
-    let incoming = !crate::visual() && standby::incoming();
-    let event = if crate::visual() {
-        None
-    } else if incoming {
-        let Ok((event, transfer)) = standby::receive() else {
-            return;
-        };
-        session = transfer;
-        Some(event)
-    } else {
-        match instance::start() {
-            Ok(instance::Instance::Existing) => return,
-            Ok(instance::Instance::Primary(event)) => Some(event),
-            Err(_) => None,
-        }
-    };
-
     let prefs = settings::Preferences::load();
     let low_memory = prefs.low_memory;
-    let mut wake = standby::Wake::Search;
-    if (incoming || background && low_memory && prefs.standby)
-        && let Some(e) = &event
-    {
-        wake = standby::wait(e, &prefs);
-        if matches!(wake, standby::Wake::Quit) {
-            return;
-        }
-    }
     let (handle, events) = host::channel();
-    if let Some(event) = event {
-        instance::listen(event, handle.clone());
+    #[cfg(feature = "windows-integration")]
+    let incoming = !crate::visual() && standby::incoming();
+    #[cfg(feature = "windows-integration")]
+    let (session, takeover) = if incoming {
+        let Ok((guard, session)) = standby::receive() else {
+            return;
+        };
+        (session, Some(guard))
+    } else {
+        (standby::Session::default(), None)
+    };
+    let instance = if crate::visual() {
+        None
+    } else {
+        #[cfg(feature = "windows-integration")]
+        let result = if takeover.is_some() {
+            cpui_desktop::SingleInstance::acquire_with(instance::ID, ["--background"])
+        } else {
+            instance::start()
+        };
+        #[cfg(not(feature = "windows-integration"))]
+        let result = instance::start();
+        match result {
+            Ok(cpui_desktop::Acquired::Held(instance)) => Some(instance),
+            Ok(cpui_desktop::Acquired::Forwarded) => return,
+            Err(e) => {
+                eprintln!("Possu instance: {e}");
+                None
+            }
+        }
+    };
+    #[cfg(feature = "windows-integration")]
+    drop(takeover);
+    if !crate::visual() {
+        possu_platform::clipboard::set_recording(prefs.auto_clipboard);
     }
-
-    let mut query = TextEdit::new(&session.query);
+    #[cfg(feature = "windows-integration")]
+    let wake = {
+        let background = std::env::args_os().any(|a| a == "--background");
+        if (incoming || background && low_memory && prefs.standby)
+            && let Some(endpoint) = &instance
+        {
+            let wake = standby::wait(endpoint, &prefs, &handle);
+            if matches!(wake, standby::Wake::Quit) {
+                return;
+            }
+            wake
+        } else {
+            standby::Wake::Search
+        }
+    };
+    #[cfg(not(feature = "windows-integration"))]
+    let (query, pins, tab) = (TextEdit::new(""), Default::default(), 0);
+    #[cfg(feature = "screen-tools")]
+    if let Err(path) = possu_core::resources::initialize() {
+        install_error(format!("安装文件缺失或损坏，请重新安装 Possu。\n{path}"));
+        return;
+    }
+    #[cfg(feature = "windows-integration")]
+    let (query, pins, tab) = (TextEdit::new(&session.query), session.pins, session.tab);
+    let mut query = query;
     query.focused = true;
     let mut s = Launcher {
         clips: Default::default(),
         mounted: false,
+        #[cfg(feature = "windows-integration")]
         wake,
         hide_epoch: 0,
+        capture_handoff: None,
         tray: None,
         login: false,
         recording: None,
@@ -440,17 +657,28 @@ pub fn run() {
         #[cfg(feature = "visual-test")]
         fixture: Default::default(),
         scan_ms: None,
+        learning: Default::default(),
         settings_error: "",
+        work_area: None,
+        browser: None,
+        dir_job: None,
         preview: false,
-        generation: 0,
+        preview_job: None,
+        preview_size: None,
+        folder_summary: Default::default(),
         reading: false,
         excerpt: String::new(),
         notice: "",
-        pinned: session.pins,
+        copy_feedback: None,
+        pinned: pins,
+        instance,
         elapsed: 0,
-        tab: session.tab,
+        tab,
         handle,
         keys: None,
+        transform: None,
+        recognition: Default::default(),
+        smart: vec![],
         query,
         entries: vec![],
         shell_icons: Default::default(),
@@ -469,7 +697,10 @@ pub fn run() {
         fixtures::populate(&mut s);
     }
     if !crate::visual() {
-        s.clips.pinned = session.clips;
+        #[cfg(feature = "windows-integration")]
+        {
+            s.clips.pinned = session.clips;
+        }
         s.refresh();
     }
     host::run(s, events);

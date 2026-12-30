@@ -3,14 +3,6 @@ use super::*;
 pub fn screen() -> String {
     std::env::var("POSSU_SCREEN").unwrap_or_default()
 }
-pub fn size() -> (f32, f32) {
-    match screen().as_str() {
-        "preview" => (880., 512.),
-        "clips" => (720., 476.),
-        "resources" | "low-memory" | "general" | "index" | "keys" | "appearance" => (1024., 760.),
-        _ => (680., 516.),
-    }
-}
 pub fn populate(s: &mut Launcher) {
     if std::env::var_os("POSSU_DARK_FIXTURE").is_some() {
         s.prefs.theme = 1;
@@ -35,7 +27,146 @@ pub fn populate(s: &mut Launcher) {
     .collect();
     s.fixture = possu_search::Catalog::from_entries(&s.entries);
     s.search();
-    match screen().as_str() {
+    let scene = screen();
+    if matches!(
+        scene.as_str(),
+        "transform" | "transform-empty" | "timestamp" | "datetime" | "timestamp-empty"
+    ) {
+        s.query = TextEdit::new(
+            if scene == "transform-empty" || scene == "timestamp-empty" {
+                "tx:"
+            } else if scene == "datetime" {
+                "tx:2023-11-15 06:13:20.123"
+            } else if scene == "timestamp" {
+                "tx:1700000000123"
+            } else {
+                "tx:hello_world_test"
+            },
+        );
+        s.transform_input();
+        if matches!(scene.as_str(), "timestamp" | "datetime" | "timestamp-empty") {
+            s.transform
+                .as_mut()
+                .unwrap()
+                .select_timestamp(&s.query.text);
+        }
+        return;
+    }
+    if let Some(input) = match scene.as_str() {
+        "radix" => Some("255"),
+        "units" => Some("1024MB"),
+        "exchange" => Some("100 USD to CNY"),
+        "schedule" => Some("0 9 * * 1-5"),
+        "match-text" => Some(r"re: (\d+) @ foo12bar34"),
+        "calendar" => Some("2024-01-31+1个月"),
+        "decode-text" => Some("5L2g5aW9"),
+        "input-path" => Some(r"C:\Projects\Possu\README.md"),
+        "qr-text" => Some("二维码"),
+        _ => None,
+    } {
+        s.query = TextEdit::new(input);
+        s.search();
+        if scene == "qr-text" {
+            s.smart = vec![possu_plugins::smart::Suggestion::qr(
+                "https://example.org/qr".into(),
+            )];
+        }
+        return;
+    }
+    if scene == "smart" {
+        s.fixture = possu_search::Catalog::from_entries(&[Entry::new(
+            PathBuf::from("D:/Projects/Calculations/15x36+20"),
+            Kind::File,
+        )]);
+        s.query = TextEdit::new("15*36+20");
+        s.search();
+        return;
+    }
+    match scene.as_str() {
+        "shortcut-kinds" => {
+            let entries = [
+                Entry::new(PathBuf::from("Apps").join("Possu.exe"), Kind::App),
+                Entry::new(
+                    PathBuf::from("Recent").join("Possu-ABC.html.lnk"),
+                    Kind::File,
+                ),
+                Entry::new(PathBuf::from("Recent").join("Possu.lnk"), Kind::Folder),
+            ];
+            s.fixture = possu_search::Catalog::from_entries(&entries);
+            s.query = TextEdit::new("Possu");
+            s.query.focused = true;
+            s.search();
+            assert_eq!(s.matches, [0, 1, 1, 1]);
+        }
+        "paths" => {
+            s.entries = [
+                ("C:/Users/Demo/Desktop/项目助手.lnk", Kind::App),
+                ("D:/Tools/项目管理.exe", Kind::App),
+                ("D:/工作/项目资料/项目预算.xlsx", Kind::File),
+                ("D:/工作/项目资料", Kind::Folder),
+            ]
+            .map(|(path, kind)| {
+                Entry::new(
+                    PathBuf::from(path.replace('/', std::path::MAIN_SEPARATOR_STR)),
+                    kind,
+                )
+            })
+            .into();
+            s.pinned.insert(s.entries[0].path.clone());
+            s.fixture = possu_search::Catalog::from_entries(&s.entries);
+            s.query = TextEdit::new("项目");
+            s.query.focused = true;
+            s.search();
+            assert_eq!(s.matches, [1, 1, 1, 1]);
+        }
+        "apps" => {
+            s.entries = [
+                "C:/Users/Alex/AppData/Local/Figma/Figma.exe",
+                "C:/Users/Alex/AppData/Local/Figma/app-2.3.1/Figma.exe",
+                "D:/PortableApps/Figma/Figma.exe",
+                "C:/Program Files/Editor/Editor.exe",
+                "C:/Users/Alex/Desktop/Editor.lnk",
+                "C:/Tools/FigJam.exe",
+            ]
+            .map(|path| {
+                Entry::new(
+                    PathBuf::from(path.replace('/', std::path::MAIN_SEPARATOR_STR)),
+                    Kind::App,
+                )
+            })
+            .into();
+            s.fixture = possu_search::Catalog::from_entries(&s.entries);
+            s.query = TextEdit::new("*");
+            s.search();
+            assert_eq!(s.matches, [0, 5, 0, 0]);
+        }
+        "edge" => {
+            s.entries = [
+                "Edge/Application",
+                "Edge/Application/159.0.4402.72",
+                "Edge/Application/159.0.4402.78",
+                "EdgeCore/159.0.4402.72",
+                "EdgeCore/159.0.4402.78",
+                "EdgeCore/Optimized",
+            ]
+            .map(|dir| {
+                Entry::new(
+                    PathBuf::from("C:/Program Files (x86)/Microsoft")
+                        .join(dir)
+                        .join("msedge.exe"),
+                    Kind::App,
+                )
+            })
+            .into();
+            s.fixture = possu_search::Catalog::from_entries(&s.entries);
+            s.query = TextEdit::new("m*edge");
+            s.search();
+            assert_eq!(s.matches, [0, 1, 0, 0]);
+            assert_eq!(
+                s.entries[s.hits[0]].path,
+                PathBuf::from("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+            );
+        }
         "resources" | "low-memory" => {
             settings::resources::demo_sample(s);
             s.low_memory = screen() == "low-memory";
@@ -50,6 +181,10 @@ pub fn populate(s: &mut Launcher) {
             }
         }
         "index" => s.settings = Some(1),
+        "learning" => {
+            s.settings = Some(0);
+            s.learning.summary = Some((0, 0));
+        }
         "general" => s.settings = Some(0),
         "keys" => s.settings = Some(2),
         "appearance" => s.settings = Some(3),
@@ -85,7 +220,7 @@ pub fn populate(s: &mut Launcher) {
             s.fixture = possu_search::Catalog::from_entries(&s.entries);
             s.search();
         }
-        "clips" => s.clips.fixture(),
+        "clips" | "clip-media" | "bin-dialog" => s.clips.fixture(),
         "screenshot" | "sampler" | "ruler" => {
             s.query = TextEdit::new(if screen() == "ruler" {
                 "测距"
@@ -116,4 +251,85 @@ pub fn populate(s: &mut Launcher) {
             s.search();
         }
     }
+}
+
+#[cfg(feature = "windows-integration")]
+pub(super) fn browse_live(handle: &AppHandle) {
+    let pause = |ms| thread::sleep(std::time::Duration::from_millis(ms));
+    fn press(s: &mut Launcher, tx: &mut Tx, key: Key) {
+        assert!(s.key(
+            &KeyEvent {
+                key,
+                mods: Default::default(),
+                logo: false
+            },
+            tx
+        ));
+    }
+    pause(320);
+    handle.update(|s, tx| {
+        let path = PathBuf::from(std::env::var_os("POSSU_PREVIEW_ROOT").unwrap());
+        s.query = TextEdit::new("设计");
+        s.entries = vec![Entry::new(path.join("config_release.json"), Kind::File), {
+            let mut folder = Entry::new(path, Kind::Folder);
+            folder.modified = "今天 14:30".into();
+            folder
+        }];
+        s.hits = vec![0, 1];
+        s.matches = [0, 0, 1, 1];
+        s.selected = 1;
+        press(s, tx, Key::Tab);
+    });
+    pause(1400);
+    handle.update(|s, tx| {
+        tx.query_selected = false;
+        tx.caret = Some("设".len());
+        assert!(!s.key(
+            &KeyEvent {
+                key: Key::Right,
+                mods: Default::default(),
+                logo: false
+            },
+            tx
+        ));
+        tx.caret = Some(s.query.text.len());
+        press(s, tx, Key::Right)
+    });
+    pause(1600);
+    handle.update(|s, tx| {
+        assert_eq!(s.hits.len(), 6);
+        press(s, tx, Key::Enter);
+        assert_eq!(tx.opened.last(), Some(&s.entries[0].path));
+        press(s, tx, Key::Down);
+        press(s, tx, Key::Right);
+    });
+    pause(1500);
+    handle.update(|s, tx| {
+        assert!(s.hits.is_empty());
+        assert!(s.selected_hit().is_some());
+        press(s, tx, Key::Left);
+    });
+    pause(900);
+    handle.update(|s, tx| {
+        assert_eq!(s.selected, 1);
+        s.query.text = "json".into();
+        s.filter_dir(None, tx);
+        assert_eq!(s.hits.len(), 1);
+        assert_eq!(s.entries[0].name, "config_release.json");
+        press(s, tx, Key::Tab);
+        assert!(!s.browser.as_ref().unwrap().expanded);
+        press(s, tx, Key::Tab);
+        s.query.text = "zzzz".into();
+        s.filter_dir(None, tx);
+        assert!(s.selected_hit().is_none());
+    });
+    pause(1200);
+    handle.update(|s, tx| {
+        press(s, tx, Key::Escape);
+        assert!(s.browser.is_none() && s.preview);
+        assert_eq!(s.selected, 1);
+        assert_eq!(s.query.text, "设计");
+        assert_eq!(s.entries.len(), 2);
+    });
+    pause(1200);
 }

@@ -145,20 +145,20 @@ impl Editor {
             self.state.px(28),
         ))
     }
-    pub(super) fn edit_key(&mut self, k: u16) {
+    pub(super) fn edit_key(&mut self, k: KeyCode) {
         let edit = self.state.edit.as_mut().unwrap();
         let size = edit.field == Field::Size;
-        if k == VK_ESCAPE {
+        if k == KeyCode::Escape {
             self.state.end_edit(false);
             return;
         }
-        if k == VK_RETURN || (size && k == VK_TAB) {
+        if k == KeyCode::Enter || (size && k == KeyCode::Tab) {
             if size || edit.value().is_some() {
                 self.state.end_edit(true);
             }
             return;
         }
-        if k == VK_TAB {
+        if k == KeyCode::Tab {
             edit.field = match edit.field {
                 Field::Hex => Field::Plane,
                 Field::Plane => Field::Hue,
@@ -167,15 +167,15 @@ impl Editor {
             edit.replace = true;
             return;
         }
-        if down(VK_CONTROL) {
+        if self.ctrl {
             match k {
-                VK_A => edit.replace = true,
-                VK_C if !size => {
+                KeyCode::KeyA => edit.replace = true,
+                KeyCode::KeyC if !size => {
                     if let Some(c) = edit.value() {
                         surface::copy_rgb(c);
                     }
                 }
-                VK_V if !size => {
+                KeyCode::KeyV if !size => {
                     if let Some(c) = surface::clipboard_text(9).and_then(|t| parse_hex(&t)) {
                         edit.hsv = Hsv::from_rgb(c);
                         edit.sync();
@@ -186,19 +186,26 @@ impl Editor {
             }
             return;
         }
-        if matches!(k, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) {
-            let dir = if k == VK_UP || k == VK_RIGHT { 1 } else { -1 };
+        if matches!(
+            k,
+            KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight
+        ) {
+            let dir = if k == KeyCode::ArrowUp || k == KeyCode::ArrowRight {
+                1
+            } else {
+                -1
+            };
             if size {
-                if matches!(k, VK_UP | VK_DOWN) {
+                if matches!(k, KeyCode::ArrowUp | KeyCode::ArrowDown) {
                     self.state
-                        .step_width(dir * if down(VK_SHIFT) { 2 } else { 1 });
+                        .step_width(dir * if self.input.shift { 2 } else { 1 });
                 }
                 return;
             }
             let d = dir as f32;
             if edit.field == Field::Hue {
                 edit.hsv.h = (edit.hsv.h + d / 360.).clamp(0., 1.);
-            } else if k == VK_LEFT || k == VK_RIGHT {
+            } else if k == KeyCode::ArrowLeft || k == KeyCode::ArrowRight {
                 edit.hsv.s = (edit.hsv.s + d / 255.).clamp(0., 1.);
             } else {
                 edit.hsv.v = (edit.hsv.v + d / 255.).clamp(0., 1.);
@@ -206,12 +213,12 @@ impl Editor {
             edit.sync();
         } else {
             let ch = match k {
-                VK_NUMPAD0..=VK_NUMPAD9 => Some((b'0' + (k - VK_NUMPAD0) as u8) as char),
-                VK_3 if !size && down(VK_SHIFT) => return,
-                VK_0..=VK_9 => Some(k as u8 as char),
-                VK_A..=VK_F if !size => Some(k as u8 as char),
-                VK_BACK | VK_DELETE => None,
-                _ => return,
+                KeyCode::Digit3 if !size && self.input.shift => return,
+                KeyCode::Backspace | KeyCode::Delete => None,
+                _ => match possu_capture::keyboard::property_char(k, size) {
+                    Some(c) => Some(c),
+                    None => return,
+                },
             };
             if edit.replace {
                 edit.text.clear();

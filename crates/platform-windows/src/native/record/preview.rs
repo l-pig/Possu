@@ -1,5 +1,7 @@
-//! Preview holds only a decoded frame. Encoding a selection runs on its own COM thread.
+//! Preview holds only a decoded frame. Encoding a selection runs on its own worker.
 use super::*;
+#[cfg(test)]
+use possu_capture::video::VideoSink;
 use std::{
     fs,
     sync::{
@@ -9,6 +11,8 @@ use std::{
     thread,
 };
 use video::{TICKS, Video};
+
+mod confirm;
 mod paint;
 
 const VIEW: Area = Area {
@@ -63,7 +67,7 @@ struct Job {
 fn process(
     path: PathBuf,
     range: Option<(i64, i64)>,
-    dest: Option<PathBuf>,
+    dest: Option<Destination>,
     progress: &AtomicU32,
 ) -> Result<PathBuf, String> {
     let root = path.parent().ok_or("录屏目录不可用")?;
@@ -71,17 +75,13 @@ fn process(
     let mut file = path.clone();
     if let Some((start, end)) = range {
         file = stage.path().join("clip.mp4");
-        unsafe {
-            Video::open(&path)
-                .and_then(|mut v| {
-                    v.trim(&file, start, end, |n| progress.store(n, Ordering::Relaxed))
-                })
-                .map_err(|err| format!("裁剪失败。\n{err}"))?;
-        }
+        Video::open(&path)
+            .and_then(|mut v| v.trim(&file, start, end, |n| progress.store(n, Ordering::Relaxed)))
+            .map_err(|err| format!("裁剪失败。\n{err}"))?;
     }
     if let Some(out) = dest {
         publish(&file, &out).map_err(|err| format!("导出失败。\n{err}"))?;
-        Ok(out)
+        Ok(out.path)
     } else if range.is_some() {
         let clip = history::commit(root, &file)?;
         if let Some(r) = history::region(&path) {
@@ -108,7 +108,7 @@ struct Panel {
     job: Option<Job>,
 }
 impl Panel {
-    unsafe fn new(root: PathBuf, latest: Option<&Path>) -> Result<Self, String> {
+    fn new(root: PathBuf, latest: Option<&Path>) -> Result<Self, String> {
         let mut s = Self {
             root,
             files: vec![],
@@ -140,7 +140,7 @@ impl Panel {
             .collect();
         Ok(())
     }
-    unsafe fn select(&mut self, i: usize) {
+    fn select(&mut self, i: usize) {
         self.index = i.min(self.files.len().saturating_sub(1));
         self.offset = self
             .offset
@@ -172,7 +172,7 @@ impl Panel {
         let len = self.video.as_ref().map_or(1, |v| v.duration);
         264 + (t.clamp(0, len) * 672 / len) as i32
     }
-    unsafe fn adjust(&mut self, drag: Drag, t: i64) {
+    fn adjust(&mut self, drag: Drag, t: i64) {
         let Some(v) = &mut self.video else { return };
         self.playing = None;
         let min = STEP.min(v.duration);
@@ -191,19 +191,19 @@ impl Panel {
             self.notice = "无法定位视频帧"
         }
     }
-    unsafe fn slide(&mut self, x: i32) {
+    fn slide(&mut self, x: i32) {
         if let (Some(d), Some(v)) = (self.drag, &self.video) {
             self.adjust(d, (x - 264).clamp(0, 672) as i64 * v.duration / 672)
         }
     }
-    fn copy(&mut self, hwnd: HWND, p: &Path) {
-        self.notice = if history::copy(hwnd, p) {
+    fn copy(&mut self, p: &Path) {
+        self.notice = if history::copy(p) {
             "视频已复制，可粘贴到支持文件的应用"
         } else {
             "视频已保留，剪贴板不可用，请重试复制"
         };
     }
-    unsafe fn tick(&mut self, hwnd: HWND) -> bool {
+    fn tick(&mut self) -> bool {
         if let Some(job) = &self.job {
             if job.worker.is_finished() {
                 let job = self.job.take().unwrap();
@@ -218,11 +218,11 @@ impl Panel {
                                 self.offset =
                                     self.offset.max((self.index + 1).saturating_sub(ROWS));
                             }
-                            self.copy(hwnd, &file);
+                            self.copy(&file);
                         }
                     }
-                    Ok(Err(err)) => alert(hwnd, &err),
-                    Err(_) => alert(hwnd, "视频处理失败。"),
+                    Ok(Err(err)) => alert(&err),
+                    Err(_) => alert("视频处理失败。"),
                 }
             }
             return true;
@@ -250,24 +250,26 @@ impl Panel {
         }
         true
     }
-    unsafe fn act(&mut self, hwnd: HWND, action: Action) -> Result<(), String> {
+    fn act(&mut self, action: Action, confirm_delete: impl FnOnce() -> bool) -> Result<(), String> {
         self.playing = None;
         let path = self.files[self.index].clone();
         match action {
-            Action::Full => self.copy(hwnd, &path),
+            Action::Full => self.copy(&path),
             Action::Save | Action::Copy => {
                 let range = self.video.as_ref().and_then(|v| {
                     (self.start != 0 || self.end != v.duration).then_some((self.start, self.end))
                 });
                 if range.is_none() && action == Action::Copy {
-                    self.copy(hwnd, &path);
+                    self.copy(&path);
                     return Ok(());
                 }
                 let dest = if action == Action::Save {
-                    let Some(dest) = destination(hwnd)? else {
+                    let Some(dest) = crate::popup::ask(crate::popup::Request::Mp4)
+                        .map_err(|err| err.to_string())?
+                    else {
                         return Ok(());
                     };
-                    if dest.parent().and_then(|p| p.canonicalize().ok())
+                    if dest.path.parent().and_then(|p| p.canonicalize().ok())
                         == self.root.canonicalize().ok()
                     {
                         return Err("请导出到录屏历史目录之外。".into());
@@ -286,29 +288,11 @@ impl Panel {
                 });
             }
             Action::Delete => {
-                use std::os::windows::ffi::OsStrExt;
-                use windows_sys::Win32::UI::Shell::{
-                    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, SHFILEOPSTRUCTW, SHFileOperationW,
-                };
-                if MessageBoxW(
-                    hwnd,
-                    windows_sys::w!("将这条录屏移入回收站？已复制的文件可能无法再粘贴。"),
-                    windows_sys::w!("Possu"),
-                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-                ) != IDYES
-                {
+                if self.drag.is_some() || !confirm_delete() {
                     return Ok(());
                 }
                 self.video = None;
-                let names: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
-                let mut op = SHFILEOPSTRUCTW {
-                    hwnd,
-                    wFunc: FO_DELETE,
-                    pFrom: names.as_ptr(),
-                    fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION) as u16,
-                    ..Default::default()
-                };
-                let ok = SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0;
+                let ok = trash2::delete(&path).is_ok();
                 if ok {
                     let _ = fs::remove_file(path.with_extension("region"));
                 }
@@ -331,40 +315,49 @@ impl Panel {
     }
 }
 
-unsafe fn handle_input(s: &mut Panel, hwnd: HWND, msg: &MSG, w: i32, h: i32) -> Option<Action> {
+fn canvas_point(p: Point, w: i32, h: i32) -> Point {
+    pt(p.x * 960 / w, p.y * 600 / h)
+}
+
+fn handle_input(
+    s: &mut Panel,
+    window: &ToolWindow,
+    event: Event,
+    w: i32,
+    h: i32,
+) -> Option<Action> {
     use self::Action::*;
-    let p = pt(
-        msg.lParam as i16 as i32 * 960 / w,
-        (msg.lParam >> 16) as i16 as i32 * 600 / h,
-    );
-    match msg.message {
-        WM_CLOSE => return Some(Close),
-        WM_KEYDOWN => {
-            let k = msg.wParam as u16;
-            let repeat = msg.lParam & (1 << 30) != 0;
-            if repeat && !matches!(k, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+    let canvas = |p: Point| canvas_point(p, w, h);
+    match event {
+        Event::Close => return Some(Close),
+        Event::Key {
+            key: k,
+            repeat,
+            ctrl,
+        } => {
+            if repeat && !matches!(k, Key::Left | Key::Right | Key::Up | Key::Down) {
                 return None;
             }
-            if GetKeyState(VK_CONTROL as i32) < 0 {
+            if ctrl {
                 return match k {
-                    VK_C => Some(Copy),
-                    VK_S => Some(Save),
-                    VK_R => Some(Again),
+                    Key::C => Some(Copy),
+                    Key::S => Some(Save),
+                    Key::R => Some(Again),
                     _ => None,
                 };
             }
             match k {
-                VK_ESCAPE => return Some(Close),
-                VK_LEFT => return Some(Back),
-                VK_RIGHT => return Some(Forward),
-                VK_SPACE => return Some(Play),
-                VK_DELETE => return Some(Delete),
-                VK_UP => s.select(s.index.saturating_sub(1)),
-                VK_DOWN => s.select(s.index + 1),
-                VK_OEM_4 | VK_OEM_6 => {
+                Key::Escape => return Some(Close),
+                Key::Left => return Some(Back),
+                Key::Right => return Some(Forward),
+                Key::Space => return Some(Play),
+                Key::Delete => return Some(Delete),
+                Key::Up => s.select(s.index.saturating_sub(1)),
+                Key::Down => s.select(s.index + 1),
+                Key::LeftBracket | Key::RightBracket => {
                     if let Some(v) = &s.video {
                         s.adjust(
-                            if k == VK_OEM_4 {
+                            if k == Key::LeftBracket {
                                 Drag::Start
                             } else {
                                 Drag::End
@@ -376,15 +369,15 @@ unsafe fn handle_input(s: &mut Panel, hwnd: HWND, msg: &MSG, w: i32, h: i32) -> 
                 _ => {}
             }
         }
-        WM_MOUSEWHEEL => {
-            let delta = (msg.wParam >> 16) as i16;
+        Event::Wheel { delta, .. } => {
             s.offset = if delta > 0 {
                 s.offset.saturating_sub(1)
             } else {
                 (s.offset + 1).min(s.files.len().saturating_sub(ROWS))
             };
         }
-        WM_LBUTTONDOWN => {
+        Event::Press(point) => {
+            let p = canvas(point);
             if let Some((_, action)) = buttons()
                 .into_iter()
                 .find(|(a, action)| a.contains(p) && s.enabled(*action))
@@ -392,8 +385,7 @@ unsafe fn handle_input(s: &mut Panel, hwnd: HWND, msg: &MSG, w: i32, h: i32) -> 
                 return Some(action);
             }
             if p.y < 44 {
-                ReleaseCapture();
-                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                let _ = window.window().drag_window();
             } else if p.x < 240 && p.y >= 86 {
                 let row = (p.y - 86) as usize / 70;
                 if row < ROWS && s.offset + row < s.files.len() {
@@ -413,69 +405,52 @@ unsafe fn handle_input(s: &mut Panel, hwnd: HWND, msg: &MSG, w: i32, h: i32) -> 
                         Drag::Head
                     },
                 );
-                SetCapture(hwnd);
+
                 s.slide(p.x);
             }
         }
-        WM_MOUSEMOVE if s.drag.is_some() => s.slide(p.x),
-        WM_LBUTTONUP | WM_CAPTURECHANGED if s.drag.take().is_some() => {
-            ReleaseCapture();
-        }
+        Event::Move(point) if s.drag.is_some() => s.slide(canvas(point).x),
+        Event::Release => s.drag = None,
         _ => {}
     }
     None
 }
 
-unsafe fn show(hwnd: HWND, s: &mut Panel, f: &mut Surface, w: i32, h: i32) -> Option<Option<Area>> {
-    if SetTimer(hwnd, TIMER, 20, None) == 0 {
-        alert(hwnd, "无法启动预览。");
-        return None;
-    }
-    let mut msg = MSG::default();
+fn show(
+    window: &ToolWindow,
+    s: &mut Panel,
+    f: &mut Surface,
+    w: i32,
+    h: i32,
+) -> Option<Option<Area>> {
+    let _timer = window.timer(TIMER, 20);
     loop {
         s.paint(f);
-        present(hwnd, f, w, h);
+        window.present(f.rgb(), (f.w, f.h));
         loop {
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
-                return None;
-            }
-            if msg.hwnd != hwnd {
-                DispatchMessageW(&msg);
-                continue;
-            }
-            if msg.message == WM_PAINT {
-                present(hwnd, f, w, h);
-                continue;
-            }
-            if msg.message == WM_TIMER && msg.wParam == TIMER {
-                if s.tick(hwnd) {
-                    break;
+            let event = window.event()?;
+            match event {
+                Event::Paint => {
+                    window.present(f.rgb(), (f.w, f.h));
+                    continue;
                 }
-                continue;
-            }
-            if msg.message == WM_MOUSEMOVE && s.drag.is_none() {
-                continue;
-            }
-            if !matches!(
-                msg.message,
-                WM_LBUTTONDOWN
-                    | WM_LBUTTONUP
-                    | WM_MOUSEMOVE
-                    | WM_MOUSEWHEEL
-                    | WM_CAPTURECHANGED
-                    | WM_KEYDOWN
-                    | WM_CLOSE
-            ) {
-                DispatchMessageW(&msg);
-                continue;
+                Event::Timer(TIMER) => {
+                    if s.tick() {
+                        break;
+                    }
+                    continue;
+                }
+                Event::Timer(_) | Event::Cancel | Event::DisplayChanged => continue,
+                Event::Move(_) if s.drag.is_none() => continue,
+                _ => {}
             }
             if s.job.is_some() {
-                if msg.message == WM_CLOSE {
+                if event == Event::Close {
                     s.notice = "正在处理视频，请稍候再关闭"
                 }
                 continue;
             }
-            if let Some(action) = handle_input(s, hwnd, &msg, w, h).filter(|a| s.enabled(*a)) {
+            if let Some(action) = handle_input(s, window, event, w, h).filter(|a| s.enabled(*a)) {
                 match action {
                     Action::Close => return None,
                     Action::New => return Some(None),
@@ -491,8 +466,8 @@ unsafe fn show(hwnd: HWND, s: &mut Panel, f: &mut Surface, w: i32, h: i32) -> Op
                         }
                     }
                     _ => {
-                        if let Err(err) = s.act(hwnd, action) {
-                            alert(hwnd, &err)
+                        if let Err(err) = s.act(action, || confirm::show(window, f, w, h)) {
+                            alert(&err)
                         }
                     }
                 }
@@ -502,77 +477,23 @@ unsafe fn show(hwnd: HWND, s: &mut Panel, f: &mut Surface, w: i32, h: i32) -> Op
     }
 }
 
-unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // Route synchronous close requests (e.g. Alt+F4) through the modal loop
-    // so a background export can finish before the process exits.
-    if msg == WM_CLOSE {
-        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        return 0;
-    }
-    DefWindowProcW(hwnd, msg, w, l)
-}
-
-unsafe fn create() -> Result<(HWND, i32, i32), String> {
-    let instance = GetModuleHandleW(null());
-    let class = windows_sys::w!("PossuRecordingPreview");
-    RegisterClassW(&WNDCLASSW {
-        lpfnWndProc: Some(procedure),
-        hInstance: instance,
-        lpszClassName: class,
-        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-        ..Default::default()
-    });
-    let mut work = RECT::default();
-    if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0) == 0 {
-        return Err("无法获取桌面范围。".into());
-    }
-    let scale = (GetDpiForSystem() as i32)
-        .min((work.right - work.left) / 10)
-        .min((work.bottom - work.top) * 96 / 600)
-        .max(1);
-    let (w, h) = (960 * scale / 96, 600 * scale / 96);
-    let hwnd = CreateWindowExW(
-        WS_EX_APPWINDOW,
-        class,
-        windows_sys::w!("Possu 录屏历史与预览"),
-        WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
-        (work.left + work.right - w) / 2,
-        (work.top + work.bottom - h) / 2,
-        w,
-        h,
-        null_mut(),
-        null_mut(),
-        instance,
-        null(),
-    );
-    if hwnd.is_null() {
-        return Err("无法创建录屏预览窗口。".into());
-    }
-    Ok((hwnd, w, h))
-}
-
-unsafe fn open(latest: Option<PathBuf>) -> Result<Option<Option<Area>>, String> {
+fn open(latest: Option<PathBuf>) -> Result<Option<Option<Area>>, String> {
     let mut s = Panel::new(history::root()?, latest.as_deref())?;
-    let mut frame = Surface::new(960, 600).ok_or("无法创建预览画布。")?;
-    let (hwnd, w, h) = create()?;
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
+    let mut frame = Surface::software(960, 600).ok_or("无法创建预览画布。")?;
+    let (window, w, h) = backend::preview()?;
+    window.show();
+
     if let Some(file) = latest {
-        s.copy(hwnd, &file)
+        s.copy(&file)
     }
-    let result = show(hwnd, &mut s, &mut frame, w, h);
-    KillTimer(hwnd, TIMER);
-    DestroyWindow(hwnd);
-    Ok(result)
+    Ok(show(&window, &mut s, &mut frame, w, h))
 }
 pub(crate) fn run(latest: Option<PathBuf>) -> Option<Option<Area>> {
-    unsafe {
-        match open(latest) {
-            Ok(result) => result,
-            Err(err) => {
-                alert(null_mut(), &err);
-                None
-            }
+    match open(latest) {
+        Ok(result) => result,
+        Err(err) => {
+            alert(&err);
+            None
         }
     }
 }
@@ -580,24 +501,75 @@ pub(crate) fn run(latest: Option<PathBuf>) -> Option<Option<Area>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_DELETE, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_UP,
+    };
+
+    // Match physical extended keys and release each key before the next one.
+    unsafe fn press(hwnd: HWND, key: u16) {
+        let scan = match key {
+            VK_DELETE => 0x153,
+            VK_UP => 0x148,
+            VK_RETURN => 0x1c,
+            VK_TAB => 0xf,
+            VK_SPACE => 0x39,
+            VK_ESCAPE => 1,
+            _ => unreachable!(),
+        };
+        let flags = (scan << 16) | 1;
+        assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, key as usize, flags), 0);
+        assert_ne!(
+            PostMessageW(hwnd, WM_KEYUP, key as usize, flags | 0xc0000000),
+            0
+        );
+    }
 
     #[test]
-    #[ignore = "interactive Windows session and Media Foundation"]
+    #[ignore = "interactive Windows session"]
     fn stitch_preview() {
         unsafe {
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            draw::load_font();
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
-            let (hwnd, w, h) = create().unwrap();
-            ShowWindow(hwnd, SW_SHOW);
-            let mut f = Surface::new(960, 600).unwrap();
-            let mut snapshot = |s: &Panel, name: &str| {
+            let (window, w, h) = backend::preview().unwrap();
+            let hwnd = window.raw();
+            window.show();
+            let icon = SendMessageW(hwnd, WM_GETICON, ICON_BIG as usize, 0) as HICON;
+            assert!(!icon.is_null());
+            let mut icon_frame = Surface::new(32, 32).unwrap();
+            icon_frame.pixels().fill(0xffffff);
+            assert_ne!(
+                DrawIconEx(
+                    icon_frame.dc(),
+                    0,
+                    0,
+                    icon,
+                    32,
+                    32,
+                    0,
+                    null_mut(),
+                    DI_NORMAL
+                ),
+                0
+            );
+            icon_frame
+                .encode(fs::File::create("../../target/preview-icon.png").unwrap())
+                .unwrap();
+            let mut f = Surface::software(960, 600).unwrap();
+            let mut snapshot = |s: &Panel, name: &str, dialog: Option<confirm::Dialog>| {
                 s.paint(&mut f);
-                present(hwnd, &f, w, h);
+                if let Some(d) = dialog {
+                    confirm::Dialog::backdrop(&mut f);
+                    d.paint(&mut f);
+                    f.encode(
+                        fs::File::create(format!("../../target/capture-preview-{name}-canvas.png"))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                }
+                window.present(f.rgb(), (f.w, f.h));
                 let mut actual = Surface::new(w, h).unwrap();
                 let dc = GetDC(hwnd);
-                assert_ne!(BitBlt(actual.dc, 0, 0, w, h, dc, 0, 0, SRCCOPY), 0);
+                assert_ne!(BitBlt(actual.dc(), 0, 0, w, h, dc, 0, 0, SRCCOPY), 0);
                 GdiFlush();
                 ReleaseDC(hwnd, dc);
                 actual
@@ -609,14 +581,14 @@ mod tests {
             };
             let empty = Panel::new(root.to_owned(), None).unwrap();
             assert!(empty.enabled(Action::New) && !empty.enabled(Action::Save));
-            snapshot(&empty, "empty");
+            snapshot(&empty, "empty", None);
             let file = root.join("Possu_Record_20261228_143208_000.mp4");
             let mut sample = crate::native::tests::sample();
             let mut frame = sample.output().unwrap();
-            let writer = encoder::Encoder::open(&file, frame.w, frame.h).unwrap();
+            let writer = Writer::open(&file, frame.w as usize, frame.h as usize).unwrap();
             for n in 0..60 {
                 writer
-                    .write(&mut frame, Duration::from_secs(n) / 30)
+                    .write(frame.pixels(), Duration::from_secs(n) / 30)
                     .unwrap();
             }
             writer.finish().unwrap();
@@ -658,17 +630,39 @@ mod tests {
             s.adjust(Drag::Start, TICKS / 2);
             s.adjust(Drag::End, TICKS * 3 / 2);
             s.adjust(Drag::Head, TICKS);
-            snapshot(&s, "trim");
+            snapshot(&s, "trim", None);
+            snapshot(&s, "delete", Some(confirm::Dialog::default()));
+            let range = (s.start, s.end, s.index);
+            for key in [VK_DELETE, VK_UP, VK_RETURN, VK_ESCAPE] {
+                press(hwnd, key);
+            }
+            assert!(show(&window, &mut s, &mut f, w, h).is_none());
+            assert_eq!((s.start, s.end, s.index), range);
+            assert!(s.video.is_some() && file.is_file());
+            assert_eq!(history::region(&file), Some(region));
+            // Exercise explicit consent without sending a file to the user's recycle bin.
+            for key in [VK_TAB, VK_RETURN] {
+                press(hwnd, key);
+            }
+            assert!(confirm::show(&window, &mut f, w, h));
             let out = root.join("export.mp4");
-            process(file.clone(), None, Some(out.clone()), &AtomicU32::new(0)).unwrap();
+            process(
+                file.clone(),
+                None,
+                Some(Destination {
+                    path: out.clone(),
+                    replace: false,
+                }),
+                &AtomicU32::new(0),
+            )
+            .unwrap();
             assert_eq!(fs::read(out).unwrap(), fs::read(file).unwrap());
-            PostMessageW(hwnd, WM_KEYDOWN, VK_UP as usize, 0);
-            PostMessageW(hwnd, WM_KEYDOWN, VK_SPACE as usize, 0);
-            PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 0);
-            assert!(show(hwnd, &mut s, &mut f, w, h).is_none());
+            press(hwnd, VK_UP);
+            press(hwnd, VK_SPACE);
+            press(hwnd, VK_ESCAPE);
+            assert!(show(&window, &mut s, &mut f, w, h).is_none());
             assert_eq!(s.files[s.index], copy);
             assert!(s.playing.is_some());
-            DestroyWindow(hwnd);
         }
     }
 }

@@ -1,15 +1,29 @@
 //! Screenshot geometry, editing and software rasterization on a caller-owned canvas.
 #![forbid(unsafe_code)]
 pub mod brush;
+pub mod codec;
 pub mod color;
 pub mod eraser;
+#[cfg(all(windows, feature = "overlay"))]
+pub mod keyboard;
 pub mod measure;
+#[cfg(all(windows, feature = "overlay"))]
+pub mod modal;
 pub mod model;
+#[cfg(all(windows, feature = "overlay"))]
+pub mod overlay;
+#[cfg(all(windows, feature = "overlay"))]
+pub mod pin;
 pub mod pixels;
 pub mod properties;
 pub mod raster;
+pub mod scale;
+#[cfg(all(windows, feature = "screen"))]
+pub mod screen;
 pub mod scroll;
 pub mod text;
+pub mod video;
+pub mod window;
 
 /// Stream one RGB row at a time, without allocating another full-resolution frame.
 pub fn encode_png(

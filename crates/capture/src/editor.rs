@@ -236,6 +236,19 @@ impl State {
             (p.x - self.cursor.x).abs() <= self.px(5) && (p.y - self.cursor.y).abs() <= self.px(5)
         })
     }
+    pub fn apply_sample(&mut self, color: u32) {
+        // Selection and erasure have no ink of their own. Keep the new color
+        // in the shared drawing palette without changing privacy masks.
+        if self.options_tool() == Some(Tool::Mosaic)
+            || self
+                .selected
+                .is_some_and(|i| self.history.marks[i].tool == Tool::Mosaic)
+        {
+            self.color = color;
+        } else {
+            self.apply_property(false, color);
+        }
+    }
     pub fn sample_point(&self) -> Point {
         pt(
             self.cursor.x.clamp(0, self.bounds.r - 1),
@@ -545,6 +558,16 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sample_does_not_recolor_privacy_mask() {
+        let mut s = State::new(area(0, 0, 300, 100));
+        let mark = Mark::new(Tool::Mosaic, pt(4, 4), COLORS[0], 8);
+        s.history.marks.push(mark);
+        s.selected = Some(0);
+        s.apply_sample(0x443322);
+        assert_eq!(s.color, 0x443322);
+        assert_eq!(s.history.marks[0].color, COLORS[0]);
+    }
     #[test]
     fn text_reedit_undo_and_cancel() {
         let mut state = State::new(area(0, 0, 500, 400));

@@ -1,84 +1,97 @@
-//! Frozen desktop pointer and native live editing cursors.
+//! Desktop pointer acquisition, editor cursor assets and scroll-window cursors.
 use super::*;
 
-// Keep a private copy before the editor replaces the system cursor. Only the
-// frozen pointer belongs to the selection. Tool cursors remain live overlays.
-pub(super) struct Snapshot {
-    icon: HICON,
-    point: Point,
-    offset: Point,
-}
+use possu_capture::raster::PointerImage;
 
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        unsafe {
-            DestroyIcon(self.icon);
-        }
+use winsafe::{co, guard::DeleteObjectGuard, prelude::Handle};
+
+pub(super) fn capture(origin: Point) -> Option<PointerImage> {
+    let mut info = winsafe::CURSORINFO::default();
+    winsafe::GetCursorInfo(&mut info).ok()?;
+    if info.flags != co::CURSOR::SHOWING {
+        return None;
     }
+    let pos = info.ptScreenPost;
+    let point = pt(pos.x.checked_sub(origin.x)?, pos.y.checked_sub(origin.y)?);
+    // The shared cursor is borrowed only while copying its icon data.
+    unsafe { copy(info.hCursor.ptr(), point) }
 }
 
-impl Snapshot {
-    pub(super) unsafe fn capture(origin: Point) -> Option<Self> {
-        let mut info = CURSORINFO {
-            cbSize: size_of::<CURSORINFO>() as _,
-            ..Default::default()
-        };
-        if GetCursorInfo(&mut info) == 0 || info.flags != CURSOR_SHOWING {
-            return None;
-        }
-        Self::copy(
-            info.hCursor,
-            pt(info.ptScreenPos.x - origin.x, info.ptScreenPos.y - origin.y),
+fn read_bitmap(bitmap: &winsafe::HBITMAP, w: i32, h: i32) -> Option<Vec<[u8; 4]>> {
+    if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 100_000_000 {
+        return None;
+    }
+    let dc = winsafe::HDC::NULL.CreateCompatibleDC().ok()?;
+    let mut info = winsafe::BITMAPINFO::default();
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = co::BI::RGB;
+    let mut pixels = vec![[0; 4]; (w * h) as usize];
+    // Top-down 32-bit rows need no padding. The bitmap is never selected into a DC.
+    let lines = unsafe {
+        dc.GetDIBits(
+            bitmap,
+            0,
+            h as u32,
+            Some(pixels.as_flattened_mut()),
+            &mut info,
+            co::DIB::RGB_COLORS,
         )
     }
+    .ok()?;
+    (lines == h).then_some(pixels)
+}
 
-    pub(super) unsafe fn copy(cursor: HCURSOR, point: Point) -> Option<Self> {
-        let icon = CopyIcon(cursor);
-        if icon.is_null() {
+pub(super) unsafe fn copy(cursor: *mut std::ffi::c_void, point: Point) -> Option<PointerImage> {
+    let info = winsafe::HICON::from_ptr(cursor).GetIconInfo().ok()?;
+    let mask = DeleteObjectGuard::new(info.hbmMask);
+    let color = DeleteObjectGuard::new(info.hbmColor);
+    let (w, pixels) = if color.ptr().is_null() {
+        // Monochrome pointers stack the AND and XOR planes vertically.
+        let bmp = mask.GetObject().ok()?;
+        if bmp.bmHeight % 2 != 0 {
             return None;
         }
-        let mut snapshot = Self {
-            icon,
-            point,
-            offset: pt(0, 0),
+        let data = read_bitmap(&mask, bmp.bmWidth, bmp.bmHeight)?;
+        let (and, xor) = data.split_at(data.len() / 2);
+        (bmp.bmWidth, masked_pixels(and, xor))
+    } else {
+        let bmp = color.GetObject().ok()?;
+        let (w, h) = (bmp.bmWidth, bmp.bmHeight);
+        let data = read_bitmap(&color, w, h)?;
+        let pixels = if bmp.bmBitsPixel == 32 && data.iter().any(|p| p[3] != 0) {
+            data.iter()
+                .map(|p| {
+                    // Match the truncation used for translucent cursor edges.
+                    let channel = |v: u8| u32::from(v) * u32::from(p[3]) / 255;
+                    let black = channel(p[0]) | channel(p[1]) << 8 | channel(p[2]) << 16;
+                    (black, black + (255 - u32::from(p[3])) * 0x010101)
+                })
+                .collect()
+        } else {
+            masked_pixels(&read_bitmap(&mask, w, h)?, &data)
         };
-        let mut info = ICONINFO::default();
-        if GetIconInfo(icon, &mut info) == 0 {
-            return None;
-        }
-        snapshot.offset = pt(info.xHotspot as i32, info.yHotspot as i32);
-        for bitmap in [info.hbmMask, info.hbmColor] {
-            if !bitmap.is_null() {
-                DeleteObject(bitmap);
-            }
-        }
-        Some(snapshot)
-    }
+        (w, pixels)
+    };
+    PointerImage::new(
+        point,
+        pt(
+            point.x.checked_sub(info.xHotspot.try_into().ok()?)?,
+            point.y.checked_sub(info.yHotspot.try_into().ok()?)?,
+        ),
+        w,
+        pixels,
+    )
+}
 
-    pub(super) unsafe fn draw(&self, frame: &mut Surface, selection: Area) {
-        if !selection.contains(self.point) {
-            return;
-        }
-        let dc = frame.dc;
-        let saved = SaveDC(dc);
-        if saved == 0 {
-            return;
-        }
-        if IntersectClipRect(dc, selection.l, selection.t, selection.r, selection.b) > 0 {
-            DrawIconEx(
-                dc,
-                self.point.x - self.offset.x,
-                self.point.y - self.offset.y,
-                self.icon,
-                0,
-                0,
-                0,
-                null_mut(),
-                DI_NORMAL,
-            );
-        }
-        RestoreDC(dc, saved);
-    }
+fn masked_pixels(and: &[[u8; 4]], xor: &[[u8; 4]]) -> Vec<(u32, u32)> {
+    let rgb = |p: &[u8]| u32::from_le_bytes([p[0], p[1], p[2], 0]);
+    and.iter()
+        .zip(xor.iter())
+        .map(|(a, x)| (rgb(x), rgb(a) ^ rgb(x)))
+        .collect()
 }
 
 // Order matches scripts/visual/cursor-assets.cjs.
@@ -165,12 +178,7 @@ impl Editor {
             };
         }
         if !s.chosen {
-            let point = screen_point(p, self.origin);
-            return if self
-                .windows
-                .iter()
-                .any(|(_, a)| a.contains(pt(point.x, point.y)))
-            {
+            return if self.snap_window(p).is_some() {
                 Pointer
             } else {
                 Aim
@@ -262,7 +270,7 @@ impl Editor {
 }
 
 fn resource(index: usize) -> &'static [u8] {
-    let mut bytes = &include_bytes!("../../../../assets/capture-cursors.bin")[..];
+    let mut bytes = possu_core::asset!("assets/capture-cursors.bin");
     for i in 0..=index {
         let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let (item, tail) = bytes[4..].split_at(n);
@@ -274,85 +282,69 @@ fn resource(index: usize) -> &'static [u8] {
     unreachable!()
 }
 
+pub(super) fn asset(e: &Editor) -> (usize, &'static [u8]) {
+    for_kind(e, e.cursor_kind())
+}
+pub(super) fn for_kind(e: &Editor, kind: Kind) -> (usize, &'static [u8]) {
+    let dpi = nearest(&e.monitors, e.state.cursor).map_or(e.state.dpi, |m| m.dpi) as u32;
+    let scale = SCALES
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, v)| v.abs_diff(dpi))
+        .unwrap()
+        .0;
+    let index = scale * COUNT + kind as usize;
+    (index, resource(index))
+}
+#[cfg(test)]
 unsafe fn load(index: usize) -> HCURSOR {
     let item = resource(index);
     CreateIconFromResourceEx(item.as_ptr(), item.len() as u32, 0, 0x30000, 0, 0, 0)
 }
 
-// The capture process owns one window. Restore its class before switching to pin mode.
-pub(super) struct Cursors {
-    hwnd: HWND,
-    cache: [HCURSOR; COUNT * SCALES.len()],
-    active: HCURSOR,
-    monitor: HMONITOR,
-    scale: usize,
-}
-impl Cursors {
-    pub(super) fn new(hwnd: HWND) -> Self {
-        Self {
-            hwnd,
-            cache: [null_mut(); COUNT * SCALES.len()],
-            active: null_mut(),
-            monitor: null_mut(),
-            scale: 0,
-        }
-    }
-    pub(super) unsafe fn update(&mut self, e: &Editor) {
-        self.set(e, e.cursor_kind());
-    }
-    pub(super) unsafe fn set(&mut self, e: &Editor, kind: Kind) {
-        let monitor = MonitorFromPoint(
-            screen_point(e.state.cursor, e.origin),
-            MONITOR_DEFAULTTONEAREST,
-        );
-        if self.monitor != monitor {
-            self.monitor = monitor;
-            let (mut dpi, mut y) = (0, 0);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut y) != 0 {
-                dpi = e.state.dpi as u32;
-            }
-            self.scale = SCALES
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, v)| v.abs_diff(dpi))
-                .unwrap()
-                .0;
-        }
-        let index = self.scale * COUNT + kind as usize;
-        let handle = &mut self.cache[index];
-        if handle.is_null() {
-            *handle = load(index);
-        }
-        let next = if handle.is_null() {
-            LoadCursorW(null_mut(), IDC_CROSS)
-        } else {
-            *handle
-        };
-        if self.active != next {
-            SetClassLongPtrW(self.hwnd, GCLP_HCURSOR, next as _);
-            self.active = next;
-        }
-        SetCursor(next);
-    }
-}
-impl Drop for Cursors {
-    fn drop(&mut self) {
-        unsafe {
-            let default = LoadCursorW(null_mut(), IDC_ARROW);
-            SetClassLongPtrW(self.hwnd, GCLP_HCURSOR, default as _);
-            SetCursor(default);
-            for h in self.cache {
-                if !h.is_null() {
-                    DestroyCursor(h);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_matches_native_rendering() {
+        unsafe {
+            let check = |cursor: HCURSOR| {
+                let mut icon = ICONINFO::default();
+                assert_ne!(GetIconInfo(cursor, &mut icon), 0);
+                DeleteObject(icon.hbmMask);
+                DeleteObject(icon.hbmColor);
+                let pointer = copy(cursor, pt(icon.xHotspot as i32, icon.yHotspot as i32)).unwrap();
+                let n = 192;
+                let mut expected = Surface::new(n, n).unwrap();
+                let mut actual = Surface::software(n, n).unwrap();
+                for bg in [0, 0xffffff] {
+                    expected.pixels().fill(bg);
+                    actual.pixels().fill(bg);
+                    assert_ne!(
+                        DrawIconEx(expected.dc(), 0, 0, cursor, 0, 0, 0, null_mut(), DI_NORMAL),
+                        0
+                    );
+                    pointer.draw(&mut actual, area(0, 0, n, n));
+                    for (i, (&got, &want)) in actual.rgb().iter().zip(expected.rgb()).enumerate() {
+                        assert_eq!(
+                            got,
+                            want & 0xffffff,
+                            "pixel {i} on {bg:x}, got {got:x} expected {want:x}"
+                        );
+                    }
+                }
+            };
+            for id in [IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_CROSS, IDC_SIZEALL] {
+                check(LoadCursorW(null_mut(), id));
+            }
+            for i in 0..COUNT * SCALES.len() {
+                let cursor = load(i);
+                check(cursor);
+                DestroyCursor(cursor);
+            }
+        }
+    }
 
     #[test]
     fn cursor_resources() {
@@ -422,7 +414,7 @@ mod tests {
                     assert!(!h.is_null());
                     assert_ne!(
                         DrawIconEx(
-                            out.dc,
+                            out.dc(),
                             i as i32 % 4 * n,
                             i as i32 / 4 * n,
                             h,

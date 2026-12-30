@@ -1,0 +1,5 @@
+{
+  "id":"org.example.demo","version":"1.0.0","api":1,
+  "kind":"wasm","permissions":[],
+  "commands":[{"id":"org.example.demo.hello","title":"添加感叹号","aliases":["hello"],"entries":["search"],"action":"transform"}]
+}

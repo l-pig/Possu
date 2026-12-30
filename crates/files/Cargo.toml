@@ -6,3 +6,7 @@ publish = false
 
 [target.'cfg(windows)'.dependencies]
 possu-platform.workspace = true
+possu-core.workspace = true
+
+[features]
+links = ["possu-platform/links"]

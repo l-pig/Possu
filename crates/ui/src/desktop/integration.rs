@@ -1,26 +1,41 @@
 //! Shared desktop services for the main window and lightweight standby.
 use cpui::{Bitmap, Shortcut, Waker};
-use cpui_desktop::{Error, Event, GlobalShortcuts, Tray, TrayEvent, TrayItem, TrayMenu};
+use cpui_desktop::{Error, Tray, TrayEvent, TrayItem, TrayMenu};
 pub use possu_platform::login::{login_enabled, set_login};
-use std::{collections::HashMap, sync::mpsc};
+use std::collections::HashMap;
+use std::sync::mpsc;
 pub fn icon() -> Bitmap {
-    Bitmap::from_rgba(
-        32,
-        32,
-        include_bytes!("../../../../assets/tray.rgba").to_vec(),
-    )
-    .unwrap()
+    Bitmap::from_rgba(32, 32, possu_core::asset!("assets/tray.rgba").to_vec()).unwrap()
 }
+#[cfg(feature = "screen-tools")]
+const TRAY_TOOLS: &[(crate::commands::Command, &str)] = &[
+    (crate::commands::Command::Screenshot, "屏幕截图"),
+    (crate::commands::Command::Recordings, "录屏历史"),
+];
+
+#[cfg(feature = "screen-tools")]
+fn tray_tool(id: &str) -> Option<crate::commands::Command> {
+    TRAY_TOOLS
+        .iter()
+        .find_map(|&(tool, _)| (tool.id() == id).then_some(tool))
+}
+
 pub fn tray(waker: Waker) -> Result<Tray, Error> {
     let t = Tray::new("com.possu.launcher", &icon())?;
     t.wake_with(waker);
     t.set_tooltip("Possu · 点击打开搜索");
+    let menu = TrayMenu::new()
+        .item(TrayItem::new("open", "打开 Possu"))
+        .separator();
+    #[cfg(feature = "screen-tools")]
+    let menu = TRAY_TOOLS
+        .iter()
+        .fold(menu, |menu, &(tool, label)| {
+            menu.item(TrayItem::new(tool.id(), label))
+        })
+        .item(TrayItem::new("pins", "置顶贴图管理"));
     t.set_menu(
-        &TrayMenu::new()
-            .item(TrayItem::new("open", "打开 Possu"))
-            .separator()
-            .item(TrayItem::new("screenshot", "屏幕截图"))
-            .item(TrayItem::new("pins", "置顶贴图管理"))
+        &menu
             .item(TrayItem::new("settings", "偏好设置"))
             .item(TrayItem::new("index", "索引与范围"))
             .separator()
@@ -32,8 +47,7 @@ pub fn tray(waker: Waker) -> Result<Tray, Error> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Search,
-    Clipboard,
-    Screenshot,
+    Command(crate::commands::Command),
     Settings,
     Index,
     Quit,
@@ -46,20 +60,13 @@ pub fn actions(
 ) -> Vec<Action> {
     let mut result = Vec::new();
     if let Some(keys) = keys {
-        let events = keys
-            .global
-            .events()
-            .filter_map(|event| match event {
-                Event::Pressed(key) => Some(key),
-                _ => None,
-            })
-            .chain(keys.win_rx.try_iter());
+        let events = keys.rx.try_iter();
         for key in events {
             if let Some((&i, _)) = bindings.iter().find(|(_, v)| **v == key) {
                 result.push(match i {
                     0 => Action::Search,
-                    1 => Action::Clipboard,
-                    7 => Action::Screenshot,
+                    1 => Action::Command(crate::commands::Command::Clipboard),
+                    7 => Action::Command(crate::commands::Command::Screenshot),
                     n if n >= super::settings::DIRECT_START => {
                         Action::Direct(n - super::settings::DIRECT_START)
                     }
@@ -74,7 +81,9 @@ pub fn actions(
                 TrayEvent::Clicked => Action::Search,
                 TrayEvent::Menu(id) => match id.as_str() {
                     "open" => Action::Search,
-                    "screenshot" => Action::Screenshot,
+                    #[cfg(feature = "screen-tools")]
+                    id if let Some(tool) = tray_tool(id) => Action::Command(tool),
+                    #[cfg(feature = "windows-integration")]
                     "pins" => {
                         possu_platform::manage_pins();
                         continue;
@@ -91,11 +100,12 @@ pub fn actions(
     result
 }
 
+// Keep one registration backend per event loop. CPUI maps Cmd to Ctrl on
+// Windows, so use the same global-hotkey backend as the pin processes there.
 pub struct Keys {
-    global: GlobalShortcuts,
-    windows: HashMap<Shortcut, WinKey>,
-    win_tx: mpsc::Sender<Shortcut>,
-    win_rx: mpsc::Receiver<Shortcut>,
+    bindings: HashMap<Shortcut, possu_platform::hotkey::Binding>,
+    tx: mpsc::Sender<Shortcut>,
+    rx: mpsc::Receiver<Shortcut>,
     wake: Waker,
 }
 fn parse(key: &str) -> Result<Shortcut, Error> {
@@ -109,7 +119,7 @@ fn parse(key: &str) -> Result<Shortcut, Error> {
                 "ctrl" => shortcut.mods.ctrl = true,
                 "shift" => shortcut.mods.shift = true,
                 "alt" => shortcut.mods.alt = true,
-                "win" => shortcut.mods.cmd = true,
+                "win" | "cmd" | "super" => shortcut.mods.cmd = true,
                 _ => return Err(Error::Unsupported),
             }
         }
@@ -118,66 +128,70 @@ fn parse(key: &str) -> Result<Shortcut, Error> {
 }
 impl Keys {
     pub fn new(wake: Waker) -> Result<Self, Error> {
-        let global = GlobalShortcuts::new("com.possu.launcher")?;
-        global.wake_with(wake.clone());
-        let (win_tx, win_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         Ok(Self {
-            global,
-            windows: HashMap::new(),
-            win_tx,
-            win_rx,
+            bindings: HashMap::new(),
+            tx,
+            rx,
             wake,
         })
     }
     pub fn register(&mut self, key: &str) -> Result<Shortcut, Error> {
         let shortcut = parse(key)?;
-        if shortcut.mods.cmd {
-            let binding = register_win_key(key, shortcut, self.win_tx.clone(), self.wake.clone())?;
-            self.windows.insert(shortcut, binding);
-        } else {
-            self.global.register(shortcut, &format!("Possu {key}"))?;
+        if self.bindings.contains_key(&shortcut) {
+            return Err(Error::Taken);
         }
+        let out = self.tx.clone();
+        let wake = self.wake.clone();
+        let binding = possu_platform::hotkey::Binding::register(key, move || {
+            if out.send(shortcut).is_ok() {
+                wake.wake();
+            }
+        })
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput => Error::Unsupported,
+            _ => Error::Unavailable(e.to_string()),
+        })?
+        .ok_or(Error::Taken)?;
+        self.bindings.insert(shortcut, binding);
         Ok(shortcut)
     }
     pub fn unregister(&mut self, key: Shortcut) {
-        if key.mods.cmd {
-            self.windows.remove(&key);
-        } else {
-            self.global.unregister(key);
-        }
+        self.bindings.remove(&key);
     }
-}
-
-// CPUI handles ordinary chords. The platform adapter also supports Win.
-use possu_platform::hotkey::WinKey;
-fn register_win_key(
-    chord: &str,
-    shortcut: Shortcut,
-    out: mpsc::Sender<Shortcut>,
-    wake: Waker,
-) -> Result<WinKey, Error> {
-    WinKey::register(chord, move || {
-        if out.send(shortcut).is_ok() {
-            wake.wake();
-        }
-    })
-    .map_err(|e| {
-        if e.kind() == std::io::ErrorKind::InvalidInput {
-            Error::Unsupported
-        } else {
-            Error::Unavailable(e.to_string())
-        }
-    })?
-    .ok_or(Error::Taken)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "screen-tools")]
+    #[test]
+    fn tray_recordings_open_history() {
+        use crate::commands::Command;
+        let command = tray_tool("possu.recordings").unwrap();
+        assert_eq!(command, Command::Recordings);
+        assert_eq!(
+            possu_platform::screens::resolve(command)
+                .unwrap()
+                .command
+                .argument(),
+            Some("--possu-recordings")
+        );
+        assert_eq!(tray_tool("possu.screenshot"), Some(Command::Screenshot));
+        assert_eq!(tray_tool("pins"), None);
+    }
+
     #[test]
     #[ignore = "briefly registers single keys on the Windows desktop"]
+    #[cfg(feature = "windows-integration")]
     fn single_key_registration() {
         let mut keys = Keys::new(Waker::new(|| {})).unwrap();
-        for label in ["K", "7", "`"] {
+        for label in [
+            "K",
+            "7",
+            "`",
+            "Ctrl+Alt+Shift+F10",
+            "Ctrl+Alt+Shift+Win+F10",
+        ] {
             let key = keys.register(label).unwrap();
             let conflict = possu_platform::pin_shortcut::check(label, true);
             keys.unregister(key);

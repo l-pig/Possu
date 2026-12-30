@@ -1,5 +1,19 @@
 //! File launch policy and straight-alpha reconstruction for shell icons.
-use std::path::Path;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+pub const ICON_SIDE: u32 = 32;
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum IconKey {
+    App(PathBuf),
+    File(OsString),
+    Folder,
+}
+
+mod shortcut;
+pub use shortcut::{Shortcut, icon_location, icon_target, stored_shortcut};
+
 // Edge adds a different attribution flag to each standard launcher.
 // The standard taskbar pin can also explicitly name the Default profile.
 // Keep named profiles, app mode, URLs and private sessions distinct.
@@ -19,41 +33,35 @@ pub fn default_launch(exe: &Path, args: &[u16]) -> bool {
         .any(|flag| args.iter().copied().eq(flag.encode_utf16()))
 }
 
-pub fn icon_rgba(mut rgba: Vec<u8>, white: &[u8]) -> Option<Vec<u8>> {
-    if rgba.len() != white.len() || !rgba.len().is_multiple_of(4) {
+/// Shell image factories supply premultiplied RGBA. CPUI expects straight alpha.
+pub fn straight_icon(mut rgba: Vec<u8>) -> Option<Vec<u8>> {
+    if rgba.len() != (ICON_SIDE * ICON_SIDE * 4) as usize {
         return None;
     }
-    for (p, w) in rgba
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(white.as_chunks::<4>().0)
-    {
-        let a = 255 - w[1].saturating_sub(p[1]);
-        p.swap(0, 2);
-        p[3] = a;
-        if a != 0 {
-            for v in &mut p[..3] {
-                *v = ((u32::from(*v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+    let mut visible = false;
+    for [r, g, b, a] in rgba.as_chunks_mut::<4>().0 {
+        if *a == 0 {
+            continue;
+        }
+        visible = true;
+        if *a != 255 {
+            let alpha = u32::from(*a);
+            for v in [r, g, b] {
+                *v = ((u32::from(*v) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
         }
     }
-    rgba.as_chunks::<4>()
-        .0
-        .iter()
-        .any(|p| p[3] != 0)
-        .then_some(rgba)
+    visible.then_some(rgba)
 }
 #[test]
 fn transparent_and_opaque_pixels() {
-    assert_eq!(icon_rgba(vec![0; 4], &[255; 4]), None);
+    let mut icon = vec![0; (ICON_SIDE * ICON_SIDE * 4) as usize];
+    assert!(straight_icon(icon.clone()).is_none());
+    assert!(straight_icon(vec![1; 4]).is_none());
+    icon[..8].copy_from_slice(&[1, 2, 3, 255, 128, 0, 0, 128]);
     assert_eq!(
-        icon_rgba(vec![1, 2, 3, 0], &[1, 2, 3, 0]),
-        Some(vec![3, 2, 1, 255])
-    );
-    assert_eq!(
-        icon_rgba(vec![0, 0, 128, 0], &[127, 127, 255, 0]),
-        Some(vec![255, 0, 0, 128])
+        &straight_icon(icon).unwrap()[..8],
+        &[1, 2, 3, 255, 255, 0, 0, 128]
     );
 }
 #[test]

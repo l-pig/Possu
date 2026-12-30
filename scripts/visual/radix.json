@@ -1,0 +1,10 @@
+{"events":[
+{"type":"key","name":"Ctrl-C"},
+{"type":"check-transform","active":false,"text":"255","copied":"0xFF"},
+{"type":"key","name":"Tab"},
+{"type":"key","name":"Ctrl-C"},
+{"type":"check-transform","active":false,"text":"255","copied":"0b11111111"},
+{"type":"key","name":"Tab"},
+{"type":"key","name":"Enter"},
+{"type":"check-transform","active":false,"text":"255","copied":"0xFF"}
+]}

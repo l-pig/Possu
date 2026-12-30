@@ -4,10 +4,27 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+overlay = ["dep:cpui-render", "screen", "dep:winit", "dep:softbuffer"]
+screen = ["dep:deskwing", "dep:fast_image_resize"]
+
+[target.'cfg(windows)'.dependencies]
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"], optional = true }
+cpui-render = { git = "https://github.com/DEEIX-AI/cpui", rev = "085c73cd73b2fc809c2d3d260d0ca3159987bd60", optional = true }
+softbuffer = { version = "0.4", default-features = false, optional = true }
+deskwing = { version = "=0.3.0", default-features = false, features = ["capture"], optional = true }
+
 [dependencies]
-bytemuck = "1"
+# deskwing captures RGBA8 exclusively. Avoid linking kernels for other pixel formats.
+fast_image_resize = { version = "6.2", features = ["only_u8x4"], optional = true }
 zeno = "0.3.3"
 unicode-segmentation = "1.14"
 png = "0.18"
-possu-core.workspace = true
+possu-core = { workspace = true, features = ["fonts"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+mp4 = "0.14"
+rusty_h264 = "1.0.0"
+rusty_h264-common = "1.0.0"
+
+[dev-dependencies]
+tempfile = "3"

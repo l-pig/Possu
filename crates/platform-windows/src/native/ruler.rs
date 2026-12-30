@@ -1,13 +1,7 @@
 use super::*;
 use possu_capture::{measure::Measurement, raster};
 
-#[derive(Default)]
-pub(super) struct Ruler {
-    pub measurement: Option<Measurement>,
-    pub dragging: bool,
-    pub copied: bool,
-}
-
+pub(super) use possu_capture::measure::Ruler;
 impl Editor {
     pub(super) fn measuring(&self) -> bool {
         self.ruler.as_ref().is_some_and(|r| r.dragging)
@@ -17,37 +11,12 @@ impl Editor {
     }
     // Keep the readout fixed after release so that it can be clicked.
     pub(super) fn readout_box(&self, m: Measurement) -> Area {
-        let p = m.end;
-        let screen = self.monitor_at(p);
-        let d = |x| self.state.px(x);
-        let (w, h) = (d(212).min(screen.w()), d(28).min(screen.h()));
-        let x = if p.x + d(16) + w <= screen.r {
-            p.x + d(16)
-        } else {
-            p.x - d(16) - w
-        };
-        let x = x.clamp(screen.l, screen.r - w);
-        let top = p.y - d(16) - h;
-        let bottom = p.y + d(16);
-        let bar = bars(self).0;
-        let above = if m.start.y < p.y {
-            [bottom, top]
-        } else {
-            [top, bottom]
-        };
-        for y in above {
-            if y >= screen.t
-                && y + h <= screen.b
-                && (!self.state.chosen
-                    || y + h <= bar.t
-                    || y >= bar.b
-                    || x + w <= bar.l
-                    || x >= bar.r)
-            {
-                return area(x, y, w, h);
-            }
-        }
-        area(x, top.clamp(screen.t, screen.b - h), w, h)
+        m.readout_box(
+            self.monitor_at(m.end),
+            bars(self).0,
+            self.state.chosen,
+            |n| self.state.px(n),
+        )
     }
     pub(super) fn on_readout(&self) -> bool {
         !self.measuring()
@@ -76,42 +45,38 @@ impl Editor {
         });
         None
     }
-    pub(super) fn ruler_key(&mut self, k: u16, ctrl: bool, shift: bool) -> Option<Action> {
-        if k == VK_ESCAPE || (self.state.chosen && k == VK_D) {
+    pub(super) fn ruler_key(&mut self, k: KeyCode, ctrl: bool, shift: bool) -> Option<Action> {
+        if k == KeyCode::Escape || (self.state.chosen && k == KeyCode::KeyD) {
             if !self.state.chosen {
                 return Some(Action::Cancel);
             }
             self.ruler = None;
             return None;
         }
-        if k == VK_R {
+        if k == KeyCode::KeyR {
             self.ruler = Some(Ruler::default());
             return None;
         }
         if self.state.chosen && !self.measuring() {
             match k {
-                VK_RETURN => return Some(Action::Copy),
-                VK_F3 => return Some(Action::Pin),
-                VK_S if ctrl => return Some(Action::Save),
+                KeyCode::Enter => return Some(Action::Copy),
+                KeyCode::F3 => return Some(Action::Pin),
+                KeyCode::KeyS if ctrl => return Some(Action::Save),
                 _ => {}
             }
         }
-        if k == VK_SHIFT {
-            self.ruler_move(shift);
-            return None;
-        }
         let r = self.ruler.as_mut()?;
         let m = r.measurement.as_mut()?;
-        if k == VK_C && ctrl {
+        if k == KeyCode::KeyC && ctrl {
             return Some(Action::CopyDistance);
         }
         let step = if shift { 10 } else { 1 };
         let mut p = m.end;
         match k {
-            VK_LEFT => p.x -= step,
-            VK_RIGHT => p.x += step,
-            VK_UP => p.y -= step,
-            VK_DOWN => p.y += step,
+            KeyCode::ArrowLeft => p.x -= step,
+            KeyCode::ArrowRight => p.x += step,
+            KeyCode::ArrowUp => p.y -= step,
+            KeyCode::ArrowDown => p.y += step,
             _ => return None,
         }
         m.adjust(p, self.state.bounds, false);

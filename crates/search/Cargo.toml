@@ -4,14 +4,17 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
+notify = "8"
 possu-files.workspace = true
 regex = "1"
+possu-platform.workspace = true
+
+same-file = "1"
+crc32fast = { version = "1.5", optional = true }
 
 [features]
+default = ["native-index", "links"]
+links = ["possu-files/links"]
+native-index = ["possu-platform/native-index", "dep:crc32fast"]
 visual-test = []
-diagnostics = []
-
-[target.'cfg(windows)'.dependencies]
-possu-platform.workspace = true
-crc32fast = "1.5"

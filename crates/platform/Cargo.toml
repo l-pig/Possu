@@ -4,12 +4,27 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
+tempfile = {version="3",optional=true}
+dirs = {version="6",optional=true}
+sysinfo = {version="0.37",default-features=false,features=["system","disk"],optional=true}
+possu-clipboard = { workspace = true, optional = true }
 possu-core.workspace = true
 
-[target.'cfg(windows)'.dependencies]
+auto-launch = {version="=0.6.1",optional=true}
+rightkit-autostart = {version="=0.1.3",optional=true}
+trash2 = {version="5.8",optional=true,default-features=false,features=["coinit_apartmentthreaded"]}
+global-hotkey = { version = "0.11", default-features = false, optional = true }
+opener = {version="0.9",optional=true}
 possu-platform-windows.workspace = true
 
 [features]
-visual-test = ["possu-platform-windows/visual-test"]
-capture = ["possu-platform-windows/capture"]
+update-path = ["possu-platform-windows/update-path"]
+index-service = ["native-index", "possu-platform-windows/index-service"]
+links = ["possu-platform-windows/links"]
+native-index = ["possu-platform-windows/native-index"]
+desktop = ["desktop-core","dep:auto-launch","dep:rightkit-autostart","dep:trash2","possu-platform-windows/desktop"]
+native-extras = ["desktop","links","possu-platform-windows/native-extras"]
+desktop-core = ["dep:global-hotkey", "dep:tempfile", "dep:dirs", "dep:opener", "dep:sysinfo", "dep:possu-clipboard"]
+visual-test = ["desktop", "possu-platform-windows/visual-test"]
+capture = ["desktop", "possu-platform-windows/capture"]

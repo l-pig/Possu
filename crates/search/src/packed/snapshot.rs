@@ -108,7 +108,7 @@ impl Snapshot {
             _ => u8::MAX,
         };
         let mut first = 0;
-        #[cfg(windows)]
+        #[cfg(feature = "native-index")]
         let mut boundary = 0;
         for &block in &self.blocks {
             let rows = first..block.end;
@@ -119,7 +119,7 @@ impl Snapshot {
             {
                 continue;
             }
-            #[cfg(windows)]
+            #[cfg(feature = "native-index")]
             if let Storage::File(f) = &mut self.data {
                 let start = self.rows[rows.start as usize].offset as usize;
                 if start >= boundary {
@@ -132,7 +132,7 @@ impl Snapshot {
                 }
             }
         }
-        #[cfg(windows)]
+        #[cfg(feature = "native-index")]
         if let Storage::File(f) = &mut self.data {
             f.advance(None);
         }
@@ -247,7 +247,7 @@ impl Snapshot {
         if valid {
             self.build_blocks();
         }
-        #[cfg(windows)]
+        #[cfg(feature = "native-index")]
         if valid {
             let len = self.data.len();
             let ends = self
@@ -371,7 +371,7 @@ impl Snapshot {
 impl Catalog {
     // Scans release their windows as they advance. Also trim random reads
     // from home, updates and checkpoints across all volumes.
-    #[cfg(windows)]
+    #[cfg(feature = "native-index")]
     pub fn trim_views(&mut self, volumes: &mut crate::ntfs::Volumes) {
         let mut warm = Vec::new();
         for data in self
@@ -398,21 +398,6 @@ impl Catalog {
                 w.cool(handle);
             }
         }
-    }
-
-    #[cfg(all(windows, feature = "diagnostics"))]
-    pub fn snapshot_path_bytes(&self) -> (usize, usize, usize) {
-        let mut totals = (0, 0, 0);
-        for s in &self.dirs.snapshots {
-            for (i, row) in s.rows.iter().enumerate() {
-                if row.count != REMOVED {
-                    totals.0 += 1;
-                    totals.1 += s.path(i as u32).as_os_str().len();
-                }
-                totals.2 += row.name_len as usize;
-            }
-        }
-        totals
     }
 
     pub fn compact_index(&mut self) {
@@ -599,7 +584,7 @@ mod tests {
         assert_eq!(bytes(&c), initial / 2);
         assert_eq!(c.dirs.iter().count(), 1024);
     }
-    #[cfg(windows)]
+    #[cfg(feature = "native-index")]
     #[test]
     fn streaming_pages_survive_mapping_turnover() {
         let mut c = Catalog::default();

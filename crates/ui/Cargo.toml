@@ -4,22 +4,36 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[dev-dependencies]
+tempfile = "3"
+qrcode = {version="0.14",default-features=false}
+
 [target.'cfg(windows)'.dependencies]
-possu-core.workspace = true
-possu-platform.workspace = true
+sha2 = "0.10"
+rqrr = {version="0.10",default-features=false}
+image = {version="0.25",default-features=false,features=["png","jpeg","ico"]}
+possu-plugins = {path="../plugins"}
+possu-core = { workspace = true, features = ["fonts"] }
+possu-platform = { workspace = true, features = ["desktop-core"] }
 possu-files.workspace = true
 possu-preview.workspace = true
 possu-search.workspace = true
 cpui = { git = "https://github.com/DEEIX-AI/cpui", rev = "085c73cd73b2fc809c2d3d260d0ca3159987bd60" }
 cpui-desktop = { git = "https://github.com/DEEIX-AI/cpui", rev = "085c73cd73b2fc809c2d3d260d0ca3159987bd60" }
 zeno = "0.3.3"
-notify = { version = "8", default-features = false }
 png = { version="0.18", optional=true }
 serde_json = {version="1", optional=true}
 
-[target.'cfg(windows)'.dev-dependencies]
-possu-search = { workspace = true, features = ["diagnostics"] }
+device_query = {version="4.0.1",optional=true}
+mundy = { version = "0.2.3", default-features = false, features = ["reduced-motion","callback"], optional = true }
+
+rusqlite = {version="0.37", features=["bundled"]}
+ureq = {version="3",default-features=false,features=["rustls-no-provider","rustls-webpki-roots"]}
+rustls = {version="0.23", default-features=false, features=["ring","std","tls12"]}
 
 [features]
-visual-test = ["possu-platform/visual-test","possu-search/visual-test", "dep:png","dep:serde_json"]
-
+windows-integration = ["possu-platform/desktop","dep:device_query","dep:mundy"]
+native-extras = ["windows-integration","possu-platform/native-extras","possu-files/links","possu-search/links"]
+screen-tools = ["windows-integration","possu-platform/capture"]
+native-index = ["possu-search/native-index"]
+visual-test = ["possu-search/visual-test", "dep:png","dep:serde_json"]

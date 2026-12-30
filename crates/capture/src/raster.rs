@@ -1,4 +1,4 @@
-//! Coverage masks in physical pixels. Blend only the covered part of the DIB.
+//! Coverage masks and pixel-aligned shapes on a caller-owned canvas.
 use crate::model::*;
 
 /// Top-down, tightly packed RGB pixels in a u32 per pixel.
@@ -31,7 +31,7 @@ fn paint(frame: &mut impl Canvas, clip: Area, path: &[Command], color: u32, widt
     let (coverage, pos) = mask.render();
     let pitch = pos.width as i32;
     let (stride, height) = frame.dimensions();
-    // Direct DIB access does not inherit the GDI selection clip.
+    // Intersect the coverage mask with the visible selection.
     let left = pos.left.max(clip.l).max(0);
     let right = (pos.left + pitch).min(clip.r).min(stride);
     let top = pos.top.max(clip.t).max(0);
@@ -193,10 +193,10 @@ impl ttf_parser::OutlineBuilder for Outline {
 }
 
 fn caption_face(bold: bool) -> &'static ttf_parser::Face<'static> {
-    use possu_core::brand::{HARMONY_BOLD, HARMONY_MEDIUM};
+    use possu_core::brand;
     use std::sync::LazyLock;
     static FACES: LazyLock<[ttf_parser::Face<'static>; 2]> = LazyLock::new(|| {
-        [HARMONY_MEDIUM, HARMONY_BOLD]
+        [brand::harmony_medium(), brand::harmony_bold()]
             .map(|data| ttf_parser::Face::parse(data, 0).expect("bundled HarmonyOS Sans SC"))
     });
     &FACES[usize::from(bold)]
@@ -351,6 +351,39 @@ mod tests {
     }
 
     #[test]
+    fn recording_clips_pointer_even_when_hotspot_is_outside() {
+        let mut frame = Buffer([0; 32 * 32]);
+        let selection = crate::properties::area(0, 0, 32, 32);
+        let pointer =
+            PointerImage::new(pt(32, 2), pt(31, 2), 2, vec![(0xabcdef, 0xabcdef); 2]).unwrap();
+        pointer.draw(&mut frame, selection);
+        assert_eq!(frame.0[95], 0);
+        pointer.draw_clipped(&mut frame, selection);
+        assert_eq!(frame.0[95], 0xabcdef);
+        assert_eq!(frame.0[96], 0);
+    }
+
+    #[test]
+    fn annotation_text_and_selection_respect_clip() {
+        use crate::properties::area;
+        use crate::text::{Key, TextEdit};
+        let mut frame = Buffer([0; 32 * 32]);
+        let mut mark = Mark::new(Tool::Text, pt(2, 2), 0x112233, 16);
+        mark.text = "中文A".into();
+        let clip = area(10, 3, 16, 17);
+        let metrics = lettering::text_metrics(&mark);
+        assert_eq!(metrics.nearest(metrics.x(3)), 3);
+        let mut edit = TextEdit::new(0, None, 0);
+        edit.key(&mut mark.text, Key::SelectAll, false);
+        lettering::paint_text(&mut frame, clip, &mark, Some(&edit));
+        assert!(frame.0.contains(&possu_core::brand::CAPTURE_FOCUS));
+        assert!(frame.0.contains(&0xffffff));
+        for (i, c) in frame.0.iter().enumerate() {
+            assert!(*c == 0 || clip.contains(pt(i as i32 % 32, i as i32 / 32)));
+        }
+    }
+
+    #[test]
     fn coverage_is_antialiased_and_clipped() {
         let mut frame = Buffer([0; 32 * 32]);
         disc(
@@ -383,5 +416,105 @@ mod tests {
         assert_eq!(blend(0x112233, 0x998877, 0), 0x112233);
         assert_eq!(blend(0x112233, 0x998877, 255), 0x998877);
         assert_eq!(blend(0, 0xffffff, 128), 0x808080);
+    }
+}
+
+pub mod lettering;
+
+/// Center a pixel-aligned border on the rectangle. Hollow selections only
+/// touch the border strips, even when spanning the entire desktop.
+pub fn shape(frame: &mut impl Canvas, a: Area, r: i32, stroke: u32, width: i32, fill: Option<u32>) {
+    let width = width.max(1);
+    let half = width / 2;
+    let (w, h) = frame.dimensions();
+    let pixels = frame.pixels();
+    let top = a.t - half;
+    let bottom = a.b + (width - 1) / 2;
+    let left = a.l - half;
+    let right = a.r + (width - 1) / 2;
+    let radius = r.min((bottom - top) / 2).min((right - left) / 2).max(0);
+    for y in top.max(0)..bottom.min(h) {
+        let depth = (y - top).min(bottom - 1 - y);
+        let cut = |inset: i32| {
+            if depth >= radius || radius <= inset {
+                return inset;
+            }
+            let dy = (radius - depth) as f32 - 0.5;
+            radius
+                - (((radius - inset) as f32).powi(2) - dy * dy)
+                    .max(0.)
+                    .sqrt()
+                    .round() as i32
+        };
+        let row = &mut pixels[(y * w) as usize..((y + 1) * w) as usize];
+        let mut span = |l: i32, r: i32, c| {
+            if l.max(0) < r.min(w) {
+                row[l.max(0) as usize..r.min(w) as usize].fill(c)
+            }
+        };
+        let outer = cut(0);
+        let inner = cut(width);
+        if depth < width || right - left <= 2 * inner {
+            span(left + outer, right - outer, stroke)
+        } else {
+            span(left + outer, left + inner, stroke);
+            span(right - inner, right - outer, stroke);
+            if let Some(color) = fill {
+                span(left + inner, right - inner, color);
+            }
+        }
+    }
+}
+
+// Snapshot the system pointer once, before opening the overlay. Black and
+// white samples preserve alpha, transparent pixels and legacy XOR cursors.
+pub struct PointerImage {
+    point: Point,
+    origin: Point,
+    w: i32,
+    pixels: Vec<(u32, u32)>,
+}
+
+impl PointerImage {
+    pub fn new(point: Point, origin: Point, w: i32, pixels: Vec<(u32, u32)>) -> Option<Self> {
+        if w <= 0
+            || pixels.is_empty()
+            || pixels.len() > i32::MAX as usize
+            || !pixels.len().is_multiple_of(w as usize)
+        {
+            return None;
+        }
+        Some(Self {
+            point,
+            origin,
+            w,
+            pixels,
+        })
+    }
+    pub fn draw(&self, frame: &mut impl Canvas, selection: Area) {
+        if !selection.contains(self.point) {
+            return;
+        }
+        self.draw_clipped(frame, selection);
+    }
+    /// Record even the visible portion of a pointer whose hotspot lies outside the frame.
+    pub fn draw_clipped(&self, frame: &mut impl Canvas, selection: Area) {
+        let (w, h) = frame.dimensions();
+        let dst = frame.pixels();
+        for (i, &(black, white)) in self.pixels.iter().enumerate() {
+            let x = self.origin.x + i as i32 % self.w;
+            let y = self.origin.y + i as i32 / self.w;
+            if !(0..w).contains(&x) || !(0..h).contains(&y) || !selection.contains(pt(x, y)) {
+                continue;
+            }
+            let px = &mut dst[(y * w + x) as usize];
+            let channel = |shift: u32| {
+                let a = ((black >> shift) & 255) as i32;
+                let b = ((white >> shift) & 255) as i32;
+                let c = ((*px >> shift) & 255) as i32;
+                (((a * (255 - c) + b * c + 127) / 255) as u32) << shift
+            };
+            *px = channel(16) | channel(8) | channel(0);
+        }
     }
 }

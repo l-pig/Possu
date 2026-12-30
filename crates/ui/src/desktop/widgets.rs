@@ -4,21 +4,31 @@ use cpui::{Bitmap, Style, Ui};
 
 pub struct Icon {
     pub name: &'static str,
-    pub view: f32,
-    pub body: &'static str,
+    pub path: IconPath,
 }
-// The bundled Material symbols contain a single monochrome SVG path.
-// Decode the path commands and let CPUI rasterize at the current DPI.
-fn draw_icon(ui: &mut Ui<'_>, g: &Icon, w: f32, h: f32, color: Color) {
+pub struct IconStroke {
+    pub data: &'static str,
+    pub width: f32,
+    pub offset: (f32, f32),
+}
+pub enum IconPath {
+    Material(fn() -> &'static str),
+    Outline18(&'static [IconStroke]),
+}
+pub(super) fn draw_icon(ui: &mut Ui<'_>, g: &Icon, w: f32, h: f32, color: Color) {
+    paint_icon(ui, g, w, h, color, 0.);
+}
+pub(super) fn draw_picker_icon(ui: &mut Ui<'_>, g: &Icon, w: f32, h: f32, color: Color) {
+    // Material Outlined 400 has 60-unit stems on its 960-unit grid.
+    // The picker calls for 1.5 logical pixels, including at 1x.
+    paint_icon(ui, g, w, h, color, (1.5 - 60. * w / 960.).max(0.));
+}
+fn paint_icon(ui: &mut Ui<'_>, g: &Icon, w: f32, h: f32, color: Color, extra: f32) {
     use zeno::{Command, PathData};
-    let Some((_, data)) = g.body.split_once(" d=\"") else {
-        return;
-    };
-    let data = data.split('"').next().unwrap_or_default();
-    ui.canvas(w, h).pointer_events_none().paint(|p| {
+    let path = |data: &str, view: f32, offset: (f32, f32)| {
         let mut path = cpui::Path::new();
-        let x = |v: f32| v * w / g.view;
-        let y = |v: f32| (v + g.view) * h / g.view;
+        let x = |v: f32| (v + offset.0) * w / view;
+        let y = |v: f32| (v + offset.1) * h / view;
         for command in data.commands() {
             match command {
                 Command::MoveTo(a) => path.move_to(x(a.x), y(a.y)),
@@ -30,8 +40,32 @@ fn draw_icon(ui: &mut Ui<'_>, g: &Icon, w: f32, h: f32, color: Color) {
                 Command::Close => path.close(),
             };
         }
-        p.fill_path(&path, cpui::FillRule::NonZero, color);
-    });
+        path
+    };
+    ui.canvas(w, h)
+        .pointer_events_none()
+        .paint(|p| match g.path {
+            IconPath::Material(svg) => {
+                let Some((_, data)) = svg().split_once(" d=\"") else {
+                    return;
+                };
+                let data = data.split('"').next().unwrap_or_default();
+                let glyph = path(data, 960., (0., 960.));
+                p.fill_path(&glyph, cpui::FillRule::NonZero, color);
+                if extra > 0. {
+                    let stroke = cpui::StrokeStyle::new(extra).join(cpui::LineJoin::Round);
+                    p.stroke_path(&glyph, stroke, color);
+                }
+            }
+            IconPath::Outline18(parts) => {
+                for part in parts {
+                    let stroke = cpui::StrokeStyle::new(part.width * w / 18.)
+                        .cap(cpui::LineCap::Round)
+                        .join(cpui::LineJoin::Round);
+                    p.stroke_path(&path(part.data, 18., part.offset), stroke, color);
+                }
+            }
+        });
 }
 pub struct TextEdit {
     pub text: String,
@@ -149,6 +183,7 @@ impl El {
         }
     }
     style!(w,w,w:f32);
+    style!(max_w,max_w,w:f32);
     style!(offset,offset,x:f32,y:f32);
     style!(opacity,opacity,a:f32);
     pub fn transform(mut self, scale: f32, x: f32, y: f32) -> Self {
@@ -323,6 +358,14 @@ impl El {
                 tx.focus = None;
                 ui.focus(&response);
             }
+            if self.key == "search" {
+                tx.editing_query = response.focused();
+                tx.caret = ui.text_selection(&response).map(|s| s.caret);
+                tx.query_selected = response.focused()
+                    && ui
+                        .text_selection(&response)
+                        .is_some_and(|sel| !sel.range().is_empty());
+            }
             if response.changed()
                 && let Some(f) = self.change
             {
@@ -365,6 +408,9 @@ impl El {
         } else {
             ui.container(self.style)
         };
+        if self.drag {
+            container = container.drag_window();
+        }
         if let Some((scale, x, y)) = self.transform {
             container = container.scale(scale).translate(x, y);
         }
@@ -417,9 +463,6 @@ impl El {
                 tx.lifted = None;
                 ui.request_repaint();
             }
-            if self.drag && response.pressed() {
-                tx.begin_drag();
-            }
             #[cfg(feature = "visual-test")]
             if crate::visual() {
                 let r = response.rect();
@@ -433,11 +476,13 @@ impl El {
             if !self.label.is_empty() {
                 ui.tooltip(&response, &self.label);
             }
-            if response.clicked()
+            if (response.clicked() || response.double_clicked())
                 && let Some(f) = self.click
                 && let Some(s) = s
             {
+                tx.double_click = response.double_clicked();
                 f(s, tx);
+                tx.double_click = false;
                 ui.request_repaint();
             }
         } else {

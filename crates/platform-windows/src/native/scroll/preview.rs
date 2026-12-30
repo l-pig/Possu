@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct Preview {
     viewport: Area,
-    buttons: [Area; 4],
+    pub(super) buttons: [Area; 4],
     offset: i32,
     limit: i32,
     width: i32,
@@ -41,24 +41,11 @@ impl Preview {
         let d = |x: i32| (x * e.state.dpi + 48) / 96;
         let v = self.viewport;
         e.frame.pixels().copy_from_slice(&e.dim);
-        let dc = e.frame.dc;
-        let saved = SaveDC(dc);
-        IntersectClipRect(dc, v.l, v.t, v.r, v.b);
-        SetStretchBltMode(dc, HALFTONE);
-        StretchBlt(
-            dc,
-            v.l,
-            v.t - self.offset,
-            self.width,
-            self.height,
-            image.dc,
-            0,
-            0,
-            image.w,
-            image.h,
-            SRCCOPY,
+        image.scale_into(
+            &mut e.frame,
+            area(v.l, v.t - self.offset, self.width, self.height),
+            v,
         );
-        RestoreDC(dc, saved);
         if self.limit > 0 {
             let h = ((v.h() as i64 * v.h() as i64 / self.height as i64) as i32).max(d(16));
             let top = v.t + (v.h() - h) * self.offset / self.limit;
@@ -99,85 +86,73 @@ impl Preview {
         }
     }
 }
-pub(super) unsafe fn run(hwnd: HWND, e: &mut Editor, mut image: Surface) -> Exit {
+pub(super) unsafe fn run(window: &ToolWindow, e: &mut Editor, mut image: Surface) -> Exit {
     let mut view = Preview::new(e, &image);
     let mut drag = None;
-    let mut msg = MSG::default();
     view.render(e, &image);
-    show(hwnd, e);
-    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-        let mut key = 0;
-        match msg.message {
-            WM_DISPLAYCHANGE | WM_RBUTTONUP => key = VK_ESCAPE,
-            WM_PAINT => {
-                show(hwnd, e);
+    show(window, e);
+    while let Some(event) = window.event() {
+        let mut key = None;
+        match event {
+            Event::Close | Event::Cancel => return Exit::Done,
+            Event::DisplayChanged => return Exit::Back,
+            Event::Paint => {
+                show(window, e);
                 continue;
             }
-            WM_KEYDOWN => {
-                let k = msg.wParam as u16;
-                match k {
-                    VK_ESCAPE | VK_F3 | VK_RETURN => key = k,
-                    VK_C | VK_T | VK_S if down(VK_CONTROL) => key = k,
-                    VK_UP => view.scroll(-e.state.px(48)),
-                    VK_DOWN => view.scroll(e.state.px(48)),
-                    VK_NEXT => view.scroll(view.viewport.h()),
-                    VK_PRIOR => view.scroll(-view.viewport.h()),
-                    VK_HOME => view.offset = 0,
-                    VK_END => view.offset = view.limit,
-                    _ => continue,
-                }
-            }
-            WM_MOUSEWHEEL => {
-                view.scroll(-((msg.wParam >> 16) as i16 as i32) * e.state.px(96) / 120)
-            }
-            WM_LBUTTONDOWN => {
-                let p = point(&msg);
+            Event::Key { key: k, ctrl, .. } => match k {
+                Key::Escape | Key::F3 | Key::Enter => key = Some(k),
+                Key::C | Key::T | Key::S if ctrl => key = Some(k),
+                Key::Up => view.scroll(-e.state.px(48)),
+                Key::Down => view.scroll(e.state.px(48)),
+                Key::PageDown => view.scroll(view.viewport.h()),
+                Key::PageUp => view.scroll(-view.viewport.h()),
+                Key::Home => view.offset = 0,
+                Key::End => view.offset = view.limit,
+                _ => continue,
+            },
+            Event::Wheel { delta, .. } => view.scroll(-(delta as i32) * e.state.px(96) / 120),
+            Event::Press(p) => {
                 if let Some(i) = view.buttons.iter().position(|r| r.contains(p)) {
-                    key = [VK_F3, VK_S, VK_ESCAPE, VK_C][i];
+                    key = Some([Key::F3, Key::S, Key::Escape, Key::C][i]);
                 } else if view.viewport.contains(p) {
-                    SetCapture(hwnd);
                     drag = Some(p.y);
                 }
             }
-            WM_MOUSEMOVE if drag.is_some() => {
-                let y = point(&msg).y;
+            Event::Move(p) if drag.is_some() => {
+                let y = p.y;
                 if let Some(last) = drag.replace(y) {
                     view.scroll(last - y);
                 }
             }
-            WM_LBUTTONUP | WM_CAPTURECHANGED => {
-                if drag.take().is_some() {
-                    ReleaseCapture();
-                }
+            Event::Release => {
+                drag = None;
                 continue;
             }
-            _ => {
-                DispatchMessageW(&msg);
-                continue;
-            }
+            _ => continue,
         }
-        if key != 0 && drag.take().is_some() {
-            ReleaseCapture();
+        if key.is_some() {
+            drag = None;
         }
         match key {
-            VK_ESCAPE => return Exit::Back,
-            VK_T | VK_F3 => return Exit::Pin(image),
-            VK_RETURN | VK_C => {
+            Some(Key::Escape) => return Exit::Done,
+            Some(Key::T | Key::F3) => return Exit::Pin(image),
+            Some(Key::Enter | Key::C) => {
                 let all = area(0, 0, image.w, image.h);
-                if image.clipboard(hwnd, all) {
+                if image.clipboard(all) {
                     return Exit::Done;
                 }
-                alert(hwnd, "剪贴板不可用，请重试。");
+                alert("剪贴板不可用，请重试。");
             }
-            VK_S => match image.save(hwnd) {
+            Some(Key::S) => match image.save() {
                 Some(true) => return Exit::Done,
-                Some(false) => alert(hwnd, "无法保存 PNG，请检查路径和可用空间。"),
+                Some(false) => alert("无法保存 PNG，请检查路径和可用空间。"),
                 None => {}
             },
             _ => {}
         }
         view.render(e, &image);
-        show(hwnd, e);
+        show(window, e);
     }
     Exit::Done
 }

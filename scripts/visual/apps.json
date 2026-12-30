@@ -1,0 +1,8 @@
+{"events":[
+ {"type":"check-pattern","count":5,"first":"Editor"},
+ {"type":"key","name":"Down"},
+ {"type":"key","name":"Down"},
+ {"type":"check-app-path","name":"Figma","part":"Local"},
+ {"type":"key","name":"Down"},
+ {"type":"check-app-path","name":"Figma","part":"PortableApps"}
+]}

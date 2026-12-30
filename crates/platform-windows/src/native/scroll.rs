@@ -3,11 +3,11 @@
 use super::*;
 use possu_capture::{
     raster,
-    scroll::{Stitcher, Update},
+    scroll::{Stitcher, Target, Update},
 };
 use possu_core::brand::{BRAND, ON_BRAND};
-use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 mod preview;
+mod wheel;
 
 const TIMER: usize = 90;
 pub(super) enum Exit {
@@ -16,84 +16,12 @@ pub(super) enum Exit {
     Pin(Surface),
 }
 
-fn point(msg: &MSG) -> Point {
-    pt(msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32)
-}
-unsafe fn show(hwnd: HWND, e: &Editor) {
-    present(hwnd, &e.frame, e.frame.w, e.frame.h);
+fn show(window: &ToolWindow, e: &Editor) {
+    window.present(e.frame.rgb(), (e.frame.w, e.frame.h));
 }
 
-// Windows owns the region after a successful SetWindowRgn. Never grab a
-// frame if the hole couldn't be created or the user changed the target.
-struct Hole(HWND);
-impl Drop for Hole {
-    fn drop(&mut self) {
-        unsafe {
-            KillTimer(self.0, TIMER);
-            if GetCapture() == self.0 {
-                ReleaseCapture();
-            }
-            SetWindowRgn(self.0, null_mut(), 1);
-        }
-    }
-}
-impl Hole {
-    unsafe fn expose(&self, e: &Editor, bar: Option<Area>) -> bool {
-        let s = e.state.sel;
-        let r = CreateRectRgn(0, 0, e.frame.w, e.frame.h);
-        if r.is_null() {
-            return false;
-        }
-        let combine = |a: Area, op| {
-            let region = CreateRectRgn(a.l, a.t, a.r, a.b);
-            if region.is_null() {
-                return false;
-            }
-            let valid = CombineRgn(r, r, region, op) != 0;
-            DeleteObject(region);
-            valid
-        };
-        if !combine(s, RGN_DIFF)
-            || bar.is_some_and(|a| !combine(a, RGN_OR))
-            || SetWindowRgn(self.0, r, 1) == 0
-        {
-            DeleteObject(r);
-            return false;
-        }
-        true
-    }
-}
-
-unsafe fn grab(image: &mut Surface, origin: POINT) -> bool {
-    GdiFlush();
-    DwmFlush();
-    let dc = GetDC(null_mut());
-    if dc.is_null() {
-        return false;
-    }
-    let ok = BitBlt(
-        image.dc,
-        0,
-        0,
-        image.w,
-        image.h,
-        dc,
-        origin.x,
-        origin.y,
-        SRCCOPY | CAPTUREBLT,
-    );
-    ReleaseDC(null_mut(), dc);
-    ok != 0
-}
-
-unsafe fn wheel(target: HWND, p: POINT, delta: i16) -> bool {
-    let coords = (p.x as u16 as u32) | ((p.y as u16 as u32) << 16);
-    PostMessageW(
-        target,
-        WM_MOUSEWHEEL,
-        (delta as u16 as usize) << 16,
-        coords as isize,
-    ) != 0
+fn grab(image: &mut Surface, region: &Region) -> bool {
+    backend::sync_desktop() && region.read(image)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -177,7 +105,7 @@ fn status(e: &mut Editor, phase: Phase, frames: usize, height: usize) -> [Area; 
 // rasterize the original annotations once at the top of the final document.
 unsafe fn compose(e: &mut Editor, doc: Stitcher) -> Option<Surface> {
     let a = e.state.sel;
-    let mut out = Surface::new(a.w(), doc.height() as i32)?;
+    let mut out = Surface::software(a.w(), doc.height() as i32)?;
     out.pixels().copy_from_slice(doc.pixels());
     drop(doc);
     let first = area(0, 0, a.w(), a.h());
@@ -188,64 +116,73 @@ unsafe fn compose(e: &mut Editor, doc: Stitcher) -> Option<Surface> {
     out.copy(&mut e.frame, a, 0, 0).then_some(out)
 }
 
-pub(super) unsafe fn run(hwnd: HWND, e: &mut Editor, cursors: &mut cursor::Cursors) -> Exit {
+pub(super) unsafe fn run(window: &ToolWindow, e: &mut Editor) -> Exit {
     let a = e.state.sel;
     if a.w() < 16 || a.h() < 32 {
-        alert(hwnd, "长截图选区至少需要 16 × 32 像素。");
+        alert("长截图选区至少需要 16 × 32 像素。");
         return Exit::Back;
     }
-    let capture = collect_frames(hwnd, e, cursors);
-    cursors.set(e, cursor::Kind::Pointer);
+    let capture = collect_frames(window, e);
+    window.cursor(cursor::for_kind(e, cursor::Kind::Pointer));
     match capture {
-        Ok(Some(doc)) => match compose(e, doc) {
-            Some(image) => preview::run(hwnd, e, image),
+        Ok(Collected::Image(doc)) => match compose(e, doc) {
+            Some(image) => preview::run(window, e, image),
             None => {
-                alert(hwnd, "无法生成长图，请缩小选区或减少滚动长度。");
+                alert("无法生成长图，请缩小选区或减少滚动长度。");
                 Exit::Back
             }
         },
-        Ok(None) => Exit::Back,
+        Ok(Collected::DisplayChanged) => Exit::Back,
+        Ok(Collected::Closed) => Exit::Done,
         Err(reason) => {
-            alert(hwnd, reason);
+            alert(reason);
             Exit::Back
         }
     }
 }
 
-unsafe fn collect_frames(
-    hwnd: HWND,
-    e: &mut Editor,
-    cursors: &mut cursor::Cursors,
-) -> Result<Option<Stitcher>, &'static str> {
+enum Collected {
+    Image(Stitcher),
+    DisplayChanged,
+    Closed,
+}
+
+fn collect_frames(window: &ToolWindow, e: &mut Editor) -> Result<Collected, &'static str> {
+    let hwnd = window.raw();
     let a = e.state.sel;
-    let mut pos = screen_point(pt(a.l + a.w() / 2, a.t + a.h() / 2), e.origin);
+    let center = pt(a.l + a.w() / 2, a.t + a.h() / 2);
     let origin = screen_point(pt(a.l, a.t), e.origin);
-    let mut image = Surface::new(a.w(), a.h()).ok_or("选区过大，无法抓取。")?;
+    let region = Desktop::open()
+        .and_then(|d| d.region(area(origin.x, origin.y, a.w(), a.h())))
+        .ok_or("无法读取滚动窗口。")?;
+    let mut image = Surface::software(a.w(), a.h()).ok_or("选区过大，无法抓取。")?;
     let bar = status_area(e);
     let overlap = bar.t < a.b && bar.b > a.t && bar.l < a.r && bar.r > a.l;
-    let hole = Hole(hwnd);
-    if !hole.expose(e, None) {
-        return Err("无法透出选区。");
-    }
-    if !grab(&mut image, origin) {
-        return Err("无法读取滚动窗口。");
-    }
-    let mut target = WindowFromPoint(pos);
-    if target.is_null() || target == hwnd || target == GetDesktopWindow() {
-        return Err("未找到滚动窗口，请将选区中心对准页面正文。");
-    }
-    #[cfg(test)]
-    assert_eq!(
-        target, e.windows[0].0,
-        "only drive the synthetic scroll fixture"
-    );
-    let root = GetAncestor(target, GA_ROOT);
-    // A shell-launched topmost tool window may be visible before Windows
-    // grants it foreground activation. Stop if the user switches away.
-    let mut foreground = GetForegroundWindow();
-    let mut doc = Stitcher::new(a.w() as usize, image.pixels()).ok_or("选区超出长截图容量。")?;
+    let hole = backend::Opening::new(window, e.state.bounds, a).map_err(|_| "无法透出选区。")?;
+    // Replace the editor chrome immediately, before waiting for the first
+    // desktop read. The open region clips any overlapping part of the bar.
     let mut frames = 1;
     let mut phase = Phase::Auto;
+    e.frame.pixels().copy_from_slice(&e.dim);
+    let mut buttons = status(e, phase, frames, a.h() as usize);
+    show(window, e);
+    if !grab(&mut image, &region) {
+        return Err("无法读取滚动窗口。");
+    }
+    let hit = backend::hit_at(center, e.origin);
+    let target = Target::select(center, hit, e.windows.iter().map(|window| window.id()))
+        .ok_or("未找到滚动窗口，请将选区中心对准页面正文。")?;
+    #[cfg(test)]
+    assert_eq!(
+        hit.unwrap().pane,
+        e.windows[0].id(),
+        "only drive the synthetic scroll fixture"
+    );
+    let on_target = |origin| target.matches(center, backend::hit_at(center, origin));
+    // A shell-launched topmost tool window may be visible before Windows
+    // grants it foreground activation. Stop if the user switches away.
+    let mut foreground = crate::clipboard::foreground().ok_or("无法确认前台窗口。")?;
+    let mut doc = Stitcher::new(a.w() as usize, image.pixels()).ok_or("选区超出长截图容量。")?;
     let mut still = 0;
     let mut misses = 0;
     let mut step = 120i16;
@@ -253,97 +190,88 @@ unsafe fn collect_frames(
     // owns the viewport, even when the last two captures failed to align.
     let mut reversible = 0i16;
     let mut pending = Some(-step);
-    let mut msg = MSG::default();
-    // The aperture remains live. Only the status strip may need to be
-    // temporarily removed on a full-height selection.
-    e.frame.pixels().copy_from_slice(&e.dim);
-    SetCapture(hwnd);
-    let mut buttons = status(e, phase, frames, doc.height());
-    if overlap && !hole.expose(e, Some(bar)) {
-        return Err("无法显示长截图控制栏。");
-    }
-    show(hwnd, e);
-    if SetTimer(hwnd, TIMER, 360, None) == 0 {
-        return Err("无法启动滚动计时器。");
-    }
-    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-        if msg.hwnd != hwnd {
-            DispatchMessageW(&msg);
-            continue;
+    // Leave the opening interactive. Native wheel routing now handles
+    // manual scrolling, so observed input must never be replayed.
+    let mut wheel = wheel::Wheel::new();
+    wheel.request(e.origin);
+    if overlap {
+        if !hole.expose(Some(bar)) {
+            return Err("无法显示长截图控制栏。");
         }
-        let mut key = 0;
-        match msg.message {
-            #[cfg(test)]
-            WM_TIMER if msg.wParam == 9090 => panic!("scroll timeout"),
-            WM_DISPLAYCHANGE | WM_RBUTTONUP => break,
-            WM_PAINT => {
-                show(hwnd, e);
+        show(window, e);
+    }
+    let _timer = window.timer(TIMER, 360);
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    while let Some(event) = window.event() {
+        #[cfg(test)]
+        assert!(
+            started.elapsed().as_secs() < 9,
+            "scroll timeout, auto={}, focus={}",
+            phase == Phase::Auto,
+            window.window().has_focus()
+        );
+        let mut key = None;
+        match event {
+            Event::Close | Event::Cancel => break,
+            Event::DisplayChanged => return Ok(Collected::DisplayChanged),
+            Event::Paint => {
+                show(window, e);
                 continue;
             }
-            WM_KEYDOWN if msg.lParam & (1 << 30) == 0 => key = msg.wParam as u16,
-            WM_MOUSEMOVE => {
-                let p = point(&msg);
-                cursors.set(
+            Event::Key {
+                key: k,
+                repeat: false,
+                ..
+            } => key = Some(k),
+            Event::Move(p) => {
+                window.cursor(cursor::for_kind(
                     e,
                     if a.contains(p) && !bar.contains(p) {
                         cursor::Kind::Scroll
                     } else {
                         cursor::Kind::Pointer
                     },
-                );
+                ));
                 continue;
             }
-            WM_LBUTTONDOWN | WM_MOUSEWHEEL => {
-                // Wheel coordinates are screen-relative, clicks are client-relative.
-                let wheel_input = msg.message == WM_MOUSEWHEEL;
-                let mut mouse = point(&msg);
-                if wheel_input {
-                    mouse = pt(mouse.x - e.origin.x, mouse.y - e.origin.y);
-                }
-                if !wheel_input && let Some(i) = buttons.iter().position(|b| b.contains(mouse)) {
-                    key = [VK_SPACE, VK_RETURN, VK_ESCAPE][i];
-                } else if phase != Phase::Limit {
-                    if a.contains(mouse) && !bar.contains(mouse) {
-                        let next = screen_point(mouse, e.origin);
-                        let candidate = WindowFromPoint(next);
-                        if candidate.is_null() || GetAncestor(candidate, GA_ROOT) != root {
-                            continue;
-                        }
-                        #[cfg(test)]
-                        assert_eq!(candidate, e.windows[0].0);
-                        pos = next;
-                        target = candidate;
-                    } else if !wheel_input {
-                        continue;
-                    }
-                    reversible = 0;
-                    still = 0;
-                    misses = 0;
-                    if wheel_input {
-                        phase = Phase::Manual;
-                        let delta = (msg.wParam >> 16) as i16;
-                        pending = Some(delta.clamp(-120, 120));
-                    } else if phase != Phase::Paused {
-                        phase = Phase::Auto;
-                        pending = Some(-step);
-                    }
-                }
+            Event::Press(p) => {
+                let Some(i) = buttons.iter().position(|b| b.contains(p)) else {
+                    continue;
+                };
+                key = Some([Key::Space, Key::Enter, Key::Escape][i]);
             }
-            WM_TIMER if msg.wParam == TIMER && phase != Phase::Limit => {
+            Event::Wheel { .. } if phase == Phase::Auto => {
+                // Inactive-window scrolling may be disabled. If a wheel
+                // event lands on us, do not inject another event in response.
+                phase = Phase::Manual;
+                pending = None;
+                reversible = 0;
+            }
+            Event::Timer(TIMER) if phase != Phase::Limit => {
                 if phase == Phase::Paused {
                     continue;
                 }
-                if overlap && !hole.expose(e, None) {
-                    return Ok(Some(doc));
+                if overlap && !hole.expose(None) {
+                    return Ok(Collected::Image(doc));
                 }
-                let same =
-                    IsWindow(target) != 0 && GetAncestor(WindowFromPoint(pos), GA_ROOT) == root;
-                let current = GetForegroundWindow();
-                if current == hwnd {
-                    foreground = hwnd;
+                let same = on_target(e.origin);
+                let Some(current) = crate::clipboard::foreground() else {
+                    return Ok(Collected::Image(doc));
+                };
+                if current.0 == hwnd as usize as u64 && current.1 == std::process::id() {
+                    foreground = current;
                 }
-                if !same || current != foreground || !grab(&mut image, origin) {
-                    return Ok(Some(doc));
+                if !same || current != foreground || !grab(&mut image, &region) {
+                    return Ok(Collected::Image(doc));
+                }
+                if phase == Phase::Auto {
+                    wheel.arm(e, bar, window, target);
+                }
+                if phase == Phase::Auto && !wheel.ready(e, bar, window) {
+                    phase = Phase::Manual;
+                    pending = None;
+                    reversible = 0;
                 }
                 match doc.push(image.pixels()) {
                     Update::Added(rows) => {
@@ -369,7 +297,7 @@ unsafe fn collect_frames(
                             still += 1;
                             if still >= 3 {
                                 if frames > 1 {
-                                    return Ok(Some(doc));
+                                    return Ok(Collected::Image(doc));
                                 }
                                 phase = Phase::Manual;
                             } else if still == 2 {
@@ -400,42 +328,48 @@ unsafe fn collect_frames(
                     }
                 }
                 if let Some(delta) = pending.take() {
-                    if !wheel(target, pos, delta) {
+                    // Recheck after matching, which can take a whole frame.
+                    if foreground != (hwnd as usize as u64, std::process::id())
+                        || crate::clipboard::foreground() != Some(foreground)
+                        || !on_target(e.origin)
+                        || !wheel.ready(e, bar, window)
+                        || !wheel.send(delta)
+                    {
                         phase = Phase::Manual;
                     } else if phase == Phase::Auto && delta < 0 {
                         misses = 0;
                         reversible = -delta;
                     }
                 }
-                if overlap && !hole.expose(e, Some(bar)) {
-                    return Ok(Some(doc));
+                if overlap && !hole.expose(Some(bar)) {
+                    return Ok(Collected::Image(doc));
                 }
             }
-            _ => {
-                DispatchMessageW(&msg);
-                continue;
-            }
+            _ => continue,
         }
         match key {
-            VK_ESCAPE => break,
-            VK_RETURN => {
+            Some(Key::Escape) => break,
+            Some(Key::Enter) => {
                 // Enter may arrive between a wheel event and the next timer.
                 // Try that final viewport, never discard an accepted frame.
                 if phase != Phase::Limit
-                    && (!overlap || hole.expose(e, None))
-                    && GetAncestor(WindowFromPoint(pos), GA_ROOT) == root
-                    && grab(&mut image, origin)
+                    && (!overlap || hole.expose(None))
+                    && on_target(e.origin)
+                    && crate::clipboard::foreground() == Some(foreground)
+                    && grab(&mut image, &region)
                 {
                     doc.push(image.pixels());
                 }
-                return Ok(Some(doc));
+                return Ok(Collected::Image(doc));
             }
-            VK_SPACE if phase != Phase::Limit => {
+            Some(Key::Space) if phase != Phase::Limit => {
                 pending = None;
                 if phase == Phase::Auto {
                     phase = Phase::Paused;
                 } else {
+                    wheel.request(e.origin);
                     phase = Phase::Auto;
+                    pending = Some(-step);
                     reversible = 0;
                     still = 0;
                     misses = 0;
@@ -444,9 +378,9 @@ unsafe fn collect_frames(
             _ => {}
         }
         buttons = status(e, phase, frames, doc.height());
-        show(hwnd, e);
+        show(window, e);
     }
-    Ok(None)
+    Ok(Collected::Closed)
 }
 
 #[cfg(test)]
@@ -492,8 +426,8 @@ mod tests {
         let bar = bars(&e).0;
         e.motion(pt(bar.l + 473, bar.t + 20));
         assert_eq!(e.press(), Some(Action::Scroll));
-        assert_eq!(e.key(VK_L), Some(Action::Scroll));
-        let mut initial = unsafe { e.output().unwrap() };
+        assert_eq!(e.key(KeyCode::KeyL), Some(Action::Scroll));
+        let mut initial = e.output().unwrap();
         let mut raw = Surface::new(840, 520).unwrap();
         assert!(raw.copy(&mut e.source, e.state.sel, 0, 0));
         let doc = Stitcher::new(840, raw.pixels()).unwrap();
@@ -502,16 +436,9 @@ mod tests {
         assert_eq!(e.state.history.marks.len(), 4);
     }
 
-    unsafe fn snapshot(hwnd: HWND, e: &mut Editor, name: &str) {
-        show(hwnd, e);
-        let mut shot = Surface::new(e.frame.w, e.frame.h).unwrap();
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, e.frame.dc as isize);
-        assert_ne!(
-            SendMessageW(hwnd, WM_PRINTCLIENT, shot.dc as usize, PRF_CLIENT as isize),
-            0
-        );
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        assert!(shot.pixels() == e.frame.pixels());
+    unsafe fn snapshot(window: &ToolWindow, e: &mut Editor, name: &str) {
+        show(window, e);
+        let mut shot = backend::snapshot(window.raw(), e.frame.w, e.frame.h);
         shot.encode(
             std::fs::File::create(format!("../../target/capture-scroll-{name}-client.png"))
                 .unwrap(),
@@ -519,19 +446,43 @@ mod tests {
         .unwrap();
     }
 
+    unsafe fn queue_cancel(hwnd: HWND, button: Option<Area>) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+        if let Some(b) = button {
+            let xy = (((b.t + b.h() / 2) << 16) | (b.l + b.w() / 2)) as isize;
+            for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                assert_ne!(PostMessageW(hwnd, msg, 0, xy), 0);
+            }
+        } else {
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE as usize, 0x10001),
+                0
+            );
+            assert_ne!(
+                PostMessageW(hwnd, WM_KEYUP, VK_ESCAPE as usize, 0xc0010001),
+                0
+            );
+        }
+    }
+
+    unsafe fn start_from_editor(e: &mut Editor, click: bool) -> ToolWindow {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_L;
+        crate::native::tests::start_from_editor(e, 473, (!click).then_some((VK_L, 0x260001)))
+    }
+
     #[test]
     #[ignore]
     fn stitch_scroll() {
         unsafe {
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            possu_capture::overlay::initialize(session::configure_loop).unwrap();
             let mut e = sample();
-            let hwnd = window(&mut e).unwrap();
+            let hwnd_owner = start_from_editor(&mut e, true);
+            let hwnd = &hwnd_owner;
             let bar = bars(&e).0;
             e.motion(pt(bar.l + 473, bar.t + 20));
             assert_eq!(e.cursor_kind(), cursor::Kind::Scroll);
             assert!(e.render(true));
             snapshot(hwnd, &mut e, "button");
-            assert_eq!(e.press(), Some(Action::Scroll));
             e.state.history = History::default();
             let mut long = page(840, 1640);
             let len = 840 * 520;
@@ -559,31 +510,57 @@ mod tests {
             view.scroll(3000);
             view.render(&mut e, &image);
             snapshot(hwnd, &mut e, "end");
-            DestroyWindow(hwnd);
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_F3};
+            // Exercise navigation, wheel, and pin through the live modal queue.
+            for (msg, key, bits) in [
+                (WM_KEYDOWN, VK_END as usize, 0x14f0001),
+                (WM_MOUSEWHEEL, 120 << 16, 0),
+                (WM_KEYDOWN, VK_F3 as usize, 0x3d0001),
+            ] {
+                assert_ne!(PostMessageW(hwnd.raw(), msg, key, bits), 0);
+            }
+            let Exit::Pin(pinned) = preview::run(hwnd, &mut e, image) else {
+                panic!("pin was not dispatched")
+            };
+            assert_eq!((pinned.w, pinned.h), (840, 1640));
+            for button in [None, Some(view.buttons[2])] {
+                queue_cancel(hwnd.raw(), button);
+                let image = Surface::software(840, 1640).unwrap();
+                assert!(matches!(preview::run(hwnd, &mut e, image), Exit::Done));
+            }
+            drop(hwnd_owner);
         }
     }
 
     struct Page {
         image: Surface,
         y: i32,
-        first_wheel: Option<(i32, i32)>,
         wheel_step: i32,
         reversed: bool,
         thumb: bool,
+        leave: bool,
+        received: usize,
     }
     unsafe extern "system" fn page_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         let page = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Page;
-        if !page.is_null() && matches!(msg, WM_MOUSEWHEEL | WM_PAINT) {
+        if !page.is_null() && matches!(msg, WM_PAINT | WM_MOUSEWHEEL) {
             let page = &mut *page;
             if msg == WM_MOUSEWHEEL {
-                page.first_wheel
-                    .get_or_insert((l as i16 as i32, (l >> 16) as i16 as i32));
                 let delta = (w >> 16) as i16 as i32;
+                page.received += 1;
+                if page.leave
+                    && page.received == 1
+                    && winput::Mouse::position().ok()
+                        == Some((l as i16 as i32, (l >> 16) as i16 as i32))
+                {
+                    // Still on the synthetic overlay, five pixels outside the aperture.
+                    let _ = winput::Mouse::set_position(95, 280);
+                }
                 page.reversed |= delta > 0;
                 page.y = (page.y - page.wheel_step * delta / 120).clamp(0, 400);
             }
             let dc = GetDC(hwnd);
-            BitBlt(dc, 0, 0, 640, 320, page.image.dc, 0, page.y, SRCCOPY);
+            BitBlt(dc, 0, 0, 640, 320, page.image.dc(), 0, page.y, SRCCOPY);
             if page.thumb {
                 let top = 17 + page.y * 150 / 400;
                 let brush = CreateSolidBrush(0x858585);
@@ -607,30 +584,100 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "isolated Windows desktop, two sibling panes and a covering window"]
+    fn live_target_panes() {
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
+        unsafe {
+            let create = |parent: HWND, x| {
+                let child = !parent.is_null();
+                let hwnd = CreateWindowExW(
+                    if child {
+                        0
+                    } else {
+                        WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                    },
+                    windows_sys::w!("BUTTON"),
+                    null(),
+                    if child { WS_CHILD } else { WS_POPUP },
+                    x,
+                    if child { 0 } else { 120 },
+                    if child { 160 } else { 320 },
+                    160,
+                    parent,
+                    null_mut(),
+                    GetModuleHandleW(null()),
+                    null(),
+                );
+                assert!(!hwnd.is_null());
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                hwnd
+            };
+            let root = create(null_mut(), 100);
+            let left = create(root, 0);
+            let right = create(root, 160);
+            let p = pt(80, 80);
+            let q = pt(240, 80);
+            let hit = |point| backend::hit_at(point, pt(100, 120));
+            let target = Target::select(p, hit(p), std::iter::once(root as usize)).unwrap();
+            assert_eq!(hit(p).unwrap().pane, left as usize);
+            assert_eq!(hit(q).unwrap().pane, right as usize);
+            let resumed = target.anchor(q, hit(q)).unwrap();
+            assert!(resumed.matches(q, hit(q)));
+            let cover = create(null_mut(), 100);
+            assert!(!target.matches(p, hit(p)));
+            assert!(!resumed.matches(q, hit(q)));
+            assert!(target.anchor(q, hit(q)).is_none());
+            DestroyWindow(cover);
+            assert!(target.matches(p, hit(p)));
+            DestroyWindow(right);
+            assert!(!resumed.matches(q, hit(q)));
+            DestroyWindow(root);
+        }
+    }
+
+    #[test]
     #[ignore]
     fn live_scroll_window() {
-        check_scroll(121, false);
+        check_scroll(121, false, false);
     }
 
     #[test]
     #[ignore]
     fn live_scroll_overshoot() {
-        check_scroll(360, false);
+        check_scroll(360, false, false);
     }
 
     #[test]
     #[ignore]
     fn live_scroll_moving_thumb() {
-        check_scroll(121, true);
+        check_scroll(121, true, false);
     }
 
-    fn check_scroll(wheel_step: i32, thumb: bool) {
+    #[test]
+    #[ignore = "uses the real mouse over a synthetic scroll page"]
+    fn live_scroll_leave() {
+        check_scroll(121, false, true);
+    }
+
+    // Only restore a cursor the test moved. Never chase a user gesture.
+    struct RestoreCursor((i32, i32), bool);
+    impl Drop for RestoreCursor {
+        fn drop(&mut self) {
+            let end = winput::Mouse::position().ok();
+            if end == Some((420, 280)) || self.1 && end == Some((95, 280)) {
+                let _ = winput::Mouse::set_position(self.0.0, self.0.1);
+            }
+        }
+    }
+    fn check_scroll(wheel_step: i32, thumb: bool, leave: bool) {
         unsafe {
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            possu_capture::overlay::initialize(session::configure_loop).unwrap();
+            let _restore = RestoreCursor(winput::Mouse::position().unwrap(), leave);
             let mut page = Page {
+                leave,
+                received: 0,
                 image: page(640, 720),
                 y: 0,
-                first_wheel: None,
                 wheel_step,
                 reversed: false,
                 thumb,
@@ -641,8 +688,7 @@ mod tests {
                     row[624..].fill(0xf0f0f0);
                 }
             }
-            // Keep the synthetic pair small and non-activating. A normal
-            // capture window would take keyboard focus from the user's app.
+            // A synthetic page below the real scroll overlay receives all wheel input.
             let mut e =
                 Editor::create(pt(90, 110), Surface::new(660, 400).unwrap(), vec![]).unwrap();
             e.state.sel = area(10, 10, 640, 320);
@@ -672,40 +718,45 @@ mod tests {
             );
             assert!(!backing.is_null());
             SetWindowLongPtrW(backing, GWLP_USERDATA, (&raw mut page) as isize);
-            e.windows = vec![(backing, e.state.sel)];
+            e.windows = vec![SnapWindow::new(backing as usize, e.state.sel)];
             ShowWindow(backing, SW_SHOWNOACTIVATE);
             UpdateWindow(backing);
-            let hwnd = CreateWindowExW(
-                style,
-                name,
-                name,
-                WS_POPUP,
-                e.origin.x,
-                e.origin.y,
-                e.frame.w,
-                e.frame.h,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            );
-            assert!(!hwnd.is_null());
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            UpdateWindow(hwnd);
-            SetTimer(hwnd, 9090, 8500, None);
             e.state.chosen = true;
-            if thumb {
-                let bar = bars(&e).0;
-                e.motion(pt(bar.l + 473, bar.t + 20));
-                assert_eq!(e.press(), Some(Action::Scroll));
-            } else {
-                assert_eq!(e.key(VK_L), Some(Action::Scroll));
+            let window = start_from_editor(&mut e, thumb);
+            assert_eq!(e.state.sel, area(10, 10, 640, 320));
+            if !thumb && !leave && wheel_step == 121 {
+                let cancel = status(&mut e, Phase::Auto, 1, 320)[2];
+                for button in [None, Some(cancel)] {
+                    queue_cancel(window.raw(), button);
+                    assert!(matches!(run(&window, &mut e), Exit::Done));
+                    assert_eq!(page.received, 0);
+                }
             }
-            let doc = collect_frames(hwnd, &mut e, &mut cursor::Cursors::new(hwnd))
-                .unwrap()
-                .unwrap();
-            assert_eq!(page.first_wheel, Some((420, 280)));
-            KillTimer(hwnd, 9090);
+            let id = window.raw() as usize;
+            let finish = leave.then(|| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1900));
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(id as HWND, &mut pid);
+                    if pid == std::process::id() {
+                        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
+                        PostMessageW(id as HWND, WM_KEYDOWN, VK_RETURN as usize, 0x1c0001);
+                    }
+                })
+            });
+            let Collected::Image(doc) = collect_frames(&window, &mut e).unwrap() else {
+                panic!("no scroll result")
+            };
+
+            if let Some(finish) = finish {
+                finish.join().unwrap();
+                assert_eq!(page.received, 1);
+                assert_eq!(page.y, 121);
+                assert_eq!(doc.height(), 441);
+                drop(window);
+                DestroyWindow(backing);
+                return;
+            }
             assert_eq!(page.y, 400);
             assert_eq!(page.reversed, wheel_step > 320);
             assert_eq!(doc.height(), 720);
@@ -715,7 +766,7 @@ mod tests {
                     .zip(page.image.pixels())
                     .all(|(a, b)| (a ^ *b) & 0xffffff == 0)
             );
-            DestroyWindow(hwnd);
+            drop(window);
             DestroyWindow(backing);
             // Saving the verified synthetic document also exercises the real PNG encoder.
             if let Some(dir) = std::env::var_os("POSSU_SCROLL_PROOF") {

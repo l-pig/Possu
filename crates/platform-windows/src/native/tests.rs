@@ -1,16 +1,64 @@
 use super::*;
+use possu_capture::overlay::{Button, Client, Input};
+use session::Session;
+
+pub(super) unsafe fn start_from_editor(
+    e: &mut Editor,
+    x: i32,
+    shortcut: Option<(u16, isize)>,
+) -> ToolWindow {
+    use possu_capture::overlay;
+    use std::{thread, time::Duration};
+    let sel = e.state.sel;
+    let bar = bars(e).0;
+    let point = pt(bar.l + x, bar.t + 20);
+    let driver = thread::spawn(move || {
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(30));
+            let h = FindWindowW(null(), CAPTURE_TITLE);
+            let mut pid = 0;
+            if h.is_null()
+                || IsWindowVisible(h) == 0
+                || GetWindowThreadProcessId(h, &mut pid) == 0
+                || pid != std::process::id()
+            {
+                continue;
+            }
+            if let Some((key, scan)) = shortcut {
+                assert_ne!(PostMessageW(h, WM_KEYDOWN, key as usize, scan), 0);
+            } else {
+                let bits = ((point.y << 16) | point.x) as isize;
+                for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                    assert_ne!(PostMessageW(h, msg, 0, bits), 0);
+                }
+            }
+            return h as usize;
+        }
+        panic!("editor did not appear")
+    });
+    let bounds = area(e.origin.x, e.origin.y, e.frame.w, e.frame.h);
+    let mut session = session::Session::new(e);
+    let owner = overlay::run(&mut session, bounds, point, session::configure_loop)
+        .unwrap()
+        .expect("screen tool did not take over");
+    drop(session);
+    assert_eq!(driver.join().unwrap(), owner.raw() as usize);
+    assert_ne!(IsWindowVisible(owner.raw()), 0);
+    assert_eq!(e.state.sel, sel);
+    owner
+}
 
 pub(super) fn sample() -> Editor {
     unsafe {
         let mut src = Surface::new(1280, 1024).unwrap();
         src.pixels().fill(0xf8fafc);
-        let dc = src.dc;
-        let panel = |a, c| draw::shape(dc, a, 12, 0xe2e8f0, 1, Some(c));
+        let dc = src.dc();
+        let panel = |a, c| shape(dc, a, 12, 0xe2e8f0, 1, Some(c));
         // Keep the simulated external application identical across typography changes.
         // Only the editor drawn over this source uses Possu's bundled UI fonts.
         let source_label = |a, s: &str, n, color| {
-            let font = draw::create_font(n, 500, windows_sys::w!("Microsoft YaHei UI"));
-            draw::label_with_font(dc, a, s, font, color);
+            let font = create_font(n, 500, windows_sys::w!("Microsoft YaHei UI"));
+            label_with_font(dc, a, s, font, color);
             DeleteObject(font);
         };
         let label = |a, s: &str, n| source_label(a, s, n, 0x0f172a);
@@ -50,8 +98,12 @@ pub(super) fn sample() -> Editor {
         label(area(532, 576, 376, 40), "DEMO-1234-FAKE-KEY-7890", 22);
         label(area(340, 636, 178, 40), "运维负责人邮箱", 16);
         label(area(532, 636, 376, 40), "example@example.invalid", 18);
-        let mut e =
-            Editor::create(pt(0, 0), src, vec![(null_mut(), area(50, 60, 1180, 900))]).unwrap();
+        let mut e = Editor::create(
+            pt(0, 0),
+            src,
+            vec![SnapWindow::new(0, area(50, 60, 1180, 900))],
+        )
+        .unwrap();
         e.motion(pt(280, 226));
         e.press();
         e.motion(pt(1120, 746));
@@ -77,7 +129,7 @@ pub(super) fn sample() -> Editor {
 fn crop_and_export() {
     let mut e = sample();
     assert_eq!(e.state.history.marks.len(), 4);
-    let mut image = unsafe { e.output().unwrap() };
+    let mut image = e.output().unwrap();
     assert_eq!((image.w, image.h), (840, 520));
     let mut encoded = vec![];
     image.encode(&mut encoded).unwrap();
@@ -91,12 +143,43 @@ fn crop_and_export() {
     assert_ne!(image.pixels()[126 * 840 + 88] & 0xffffff, 0xffffff);
     e.state.history.undo();
     e.state.history.undo();
-    let mut clear = unsafe { e.output().unwrap() };
+    let mut clear = e.output().unwrap();
     assert_ne!(
         image.pixels()[355 * 840..390 * 840],
         clear.pixels()[355 * 840..390 * 840]
     );
 }
+#[test]
+fn physical_shortcuts_do_not_depend_on_virtual_key_numbers() {
+    use KeyCode::*;
+    let mut e = sample();
+    e.state.selected = None;
+    assert_eq!(e.key(NumpadEnter), Some(Action::Copy));
+    assert_eq!(e.key(F3), Some(Action::Pin));
+    e.ctrl = true;
+    for (key, action) in [
+        (KeyZ, Action::Undo),
+        (KeyY, Action::Redo),
+        (KeyC, Action::Copy),
+        (KeyS, Action::Save),
+        (KeyT, Action::Pin),
+    ] {
+        assert_eq!(e.key(key), Some(action));
+    }
+    e.ctrl = false;
+    e.begin_edit(false);
+    for key in [KeyA, KeyB, Numpad2, Numpad3, Digit4, Digit5] {
+        e.key(key);
+    }
+    assert_eq!(e.state.edit.as_ref().unwrap().value(), Some(0xab2345));
+    e.key(NumpadEnter);
+    assert!(e.state.edit.is_none());
+    let original = e.show_pointer;
+    let mut session = Session::new(&mut e);
+    assert!(session.input(Input::Shortcut));
+    assert_ne!(e.show_pointer, original);
+}
+
 #[test]
 fn editor_actions() {
     let mut e = sample();
@@ -132,9 +215,10 @@ fn editor_actions() {
 #[ignore = "opens a visible synthetic capture for visual-v3, without reading the desktop"]
 fn fixture() {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
         let mut e = sample();
-        let hwnd = window(&mut e).unwrap();
+        let hwnd_owner = window(&mut e).unwrap();
+        let hwnd = hwnd_owner.raw();
         e.state.tool = None;
         e.motion(pt(400, 400));
         e.press();
@@ -142,39 +226,27 @@ fn fixture() {
         let bar = bars(&e).0;
         e.motion(pt(bar.l + 70, bar.t + 16));
         e.render(true);
-        present(hwnd, &e.frame, 1280, 1024);
+        hwnd_owner.present(e.frame.rgb(), (1280, 1024));
         let mut shot = Surface::new(1280, 1024).unwrap();
         let dc = GetDC(hwnd);
-        assert_ne!(BitBlt(shot.dc, 0, 0, 1280, 1024, dc, 0, 0, SRCCOPY), 0);
+        assert_ne!(BitBlt(shot.dc(), 0, 0, 1280, 1024, dc, 0, 0, SRCCOPY), 0);
         ReleaseDC(hwnd, dc);
         shot.encode(std::fs::File::create("../../target/capture-test.png").unwrap())
             .unwrap();
-        SetTimer(hwnd, 1, 3500, None);
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_TIMER && msg.wParam == 1 {
-                break;
-            }
-            if msg.message == WM_PAINT {
-                present(hwnd, &e.frame, 1280, 1024)
-            } else {
-                DispatchMessageW(&msg);
+        let _timer = hwnd_owner.timer(1, 3500);
+        while let Some(event) = hwnd_owner.event() {
+            match event {
+                Event::Timer(1) | Event::Close => break,
+                Event::Paint => hwnd_owner.present(e.frame.rgb(), (1280, 1024)),
+                _ => {}
             }
         }
-        // Simulate a pin and a right-click close on this window only.
-        KillTimer(hwnd, 1);
-        // Keep physical modifiers out of the synthetic key event. A queued
-        // cancel ensures a rejected shortcut fails the test instead of hanging.
-        let mut previous = [0; 256];
-        assert_ne!(GetKeyboardState(previous.as_mut_ptr()), 0);
-        assert_ne!(SetKeyboardState([0u8; 256].as_ptr()), 0);
-        assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_F3 as _, 0), 0);
-        assert_ne!(PostMessageW(hwnd, WM_RBUTTONUP, 0, 0), 0);
-        let image = edit(hwnd, &mut e).unwrap();
+        let mut session = Session::new(&mut e);
+        assert!(!session.input(Input::Key(KeyCode::F3, false)));
+        let image = session.pinned.unwrap();
         assert_eq!((image.w, image.h), (840, 520));
-        pin(hwnd, image, pt(280, 226));
-        assert_ne!(SetKeyboardState(previous.as_ptr()), 0);
-        DestroyWindow(hwnd);
+        drop(hwnd_owner);
+        pin(image, pt(280, 226));
     }
 }
 
@@ -199,17 +271,15 @@ fn move_delete_and_drag_toolbar() {
     e.state.history.undo();
     e.state.history.undo();
     assert_eq!(e.state.history.marks[0].start, pt(325, 352));
-    let mut first = unsafe { e.output().unwrap() };
+    let mut first = e.output().unwrap();
     let bar = bars(&e).0;
     e.motion(pt(bar.l + 8, bar.t + 12));
     e.press();
     e.motion(pt(420, 200));
     e.release();
     assert_eq!(bars(&e).0.l, 412);
-    unsafe {
-        e.render(true);
-    }
-    let mut second = unsafe { e.output().unwrap() };
+    e.render(true);
+    let mut second = e.output().unwrap();
     assert!(first.pixels() == second.pixels());
 }
 
@@ -246,7 +316,7 @@ fn stitch_plain() {
 fn render_scene(picker: bool, scene: Option<Tool>) {
     let shape = scene.filter(|t| t.is_shape());
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
         let file = std::fs::File::open(if picker {
             "../../target/capture-picker-scene.png"
         } else {
@@ -270,7 +340,8 @@ fn render_scene(picker: bool, scene: Option<Tool>) {
         }
         let mut e = Editor::create(pt(0, 0), src, vec![]).unwrap();
         e.state.dpi = 192;
-        let hwnd = window(&mut e).unwrap();
+        let hwnd_owner = window(&mut e).unwrap();
+        let hwnd = hwnd_owner.raw();
         e.motion(pt(440, 504));
         e.press();
         e.motion(pt(2120, 1544));
@@ -305,8 +376,15 @@ fn render_scene(picker: bool, scene: Option<Tool>) {
             let opts = bars(&e).1;
             let button = pt(opts.r - e.state.px(19), opts.t + e.state.px(16));
             drag_to(&mut e, button, button);
-            for k in b"2563EB" {
-                e.key(*k as u16);
+            for k in [
+                KeyCode::Digit2,
+                KeyCode::Digit5,
+                KeyCode::Digit6,
+                KeyCode::Digit3,
+                KeyCode::KeyE,
+                KeyCode::KeyB,
+            ] {
+                e.key(k);
             }
             assert_eq!(e.state.history.marks[4].color, COLORS[1]);
         }
@@ -316,15 +394,15 @@ fn render_scene(picker: bool, scene: Option<Tool>) {
         } else if scene == Some(Tool::Text) {
             e.state.apply_property(false, COLORS[1]);
             let start = pt(694, 1270);
-            e.key(VK_T);
+            e.key(KeyCode::KeyT);
             drag_to(&mut e, start, start);
             enter_text(&mut e, "检查文字");
-            e.key(VK_RETURN);
-            e.key(VK_V);
+            e.key(KeyCode::Enter);
+            e.key(KeyCode::KeyV);
             let inside = pt(start.x + 24, start.y + 20);
             drag_to(&mut e, inside, inside);
             assert_eq!(e.state.selected, Some(5));
-            assert_eq!(e.key(VK_RETURN), None);
+            assert_eq!(e.key(KeyCode::Enter), None);
             assert!(e.state.typing());
             e.motion(pt(1340, 1100));
         } else if shape.is_some() {
@@ -337,18 +415,12 @@ fn render_scene(picker: bool, scene: Option<Tool>) {
             e.motion(pt(bar.l + 730, bar.t + 40));
         }
         assert!(e.render(true));
-        present(hwnd, &e.frame, w, h);
+        hwnd_owner.present(e.frame.rgb(), (w, h));
         // Full native backing buffer is also available for smaller physical monitors.
         e.frame
             .encode(std::fs::File::create("../../target/capture-frame.png").unwrap())
             .unwrap();
-        let mut shot = Surface::new(w, h).unwrap();
-        // Ask the live test HWND to print its full client, including rows not
-        // visible on a short monitor. This never reads other applications.
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, e.frame.dc as isize);
-        let printed = SendMessageW(hwnd, WM_PRINTCLIENT, shot.dc as usize, PRF_CLIENT as isize);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        assert_ne!(printed, 0);
+        let mut shot = backend::snapshot(hwnd, w, h);
         assert!(shot.pixels() == e.frame.pixels());
         shot.encode(
             std::fs::File::create(if scene == Some(Tool::Number) {
@@ -368,14 +440,14 @@ fn render_scene(picker: bool, scene: Option<Tool>) {
         )
         .unwrap();
         if picker {
-            e.key(VK_ESCAPE);
+            e.key(KeyCode::Escape);
         }
         e.motion(pt(bar.l + 730, bar.t + 40));
         assert_eq!(e.press(), None);
         assert_eq!(e.state.tool, Some(Tool::Number));
         let image = e.output().unwrap();
         assert_eq!((image.w, image.h), (1680, 1040));
-        DestroyWindow(hwnd);
+        drop(hwnd_owner);
     }
 }
 
@@ -383,8 +455,7 @@ fn render_scene(picker: bool, scene: Option<Tool>) {
 fn scaled_hit_targets() {
     let mut e = sample();
     // Provide a monitor wide enough to hit the entire toolbar at 200%.
-    let mut wide =
-        unsafe { Editor::create(pt(0, 0), Surface::new(1920, 1080).unwrap(), vec![]).unwrap() };
+    let mut wide = Editor::create(pt(0, 0), Surface::new(1920, 1080).unwrap(), vec![]).unwrap();
     e.state.bounds = wide.state.bounds;
     wide.state = e.state;
     let mut e = wide;
@@ -402,7 +473,7 @@ fn scaled_hit_targets() {
         }
         e.motion(pt(bar.l + e.state.px(509), bar.t + e.state.px(20)));
         assert_eq!(e.press(), Some(Action::Record));
-        assert_eq!(e.key(VK_G), Some(Action::Record));
+        assert_eq!(e.key(KeyCode::KeyG), Some(Action::Record));
         for (i, x) in [555, 591, 638, 674, 710, 789].into_iter().enumerate() {
             e.motion(pt(bar.l + e.state.px(x), bar.t + e.state.px(20)));
             assert_eq!(e.press(), Some(ACTIONS[i]));
@@ -440,7 +511,7 @@ fn step_retarget_and_history() {
     drag_to(&mut e, p, q);
     assert_eq!(e.state.history.marks.len(), 5);
     assert!(e.state.history.marks[4].has_leader());
-    e.key(b'V' as u16);
+    e.key(KeyCode::KeyV);
     drag_to(&mut e, p, p);
     assert_eq!(e.state.selected, Some(4));
     let target = pt(810, 521);
@@ -462,7 +533,7 @@ fn step_retarget_and_history() {
         drag_to(&mut e, at, at);
         assert_eq!(e.state.history.marks[4].has_leader(), enabled);
     }
-    e.key(VK_BACK);
+    e.key(KeyCode::Backspace);
     assert_eq!(e.state.history.marks.len(), 4);
     e.state.history.undo();
     assert!(e.state.history.marks[4].has_leader());
@@ -489,8 +560,8 @@ fn arrow_style_controls_and_exports() {
                 let m = &e.state.history.marks[4];
                 assert_eq!(m.arrow, style);
                 assert!(m.hit(m.end));
-                assert!(unsafe { e.render(true) });
-                let mut image = unsafe { e.output().unwrap() };
+                assert!(e.render(true));
+                let mut image = e.output().unwrap();
                 let pixels = image.pixels().to_vec();
                 assert!(!outputs.contains(&pixels));
                 outputs.push(pixels);
@@ -552,8 +623,8 @@ fn selected_step_options_are_undoable() {
         let at = pt(opts.l + x, opts.t + 16);
         drag_to(&mut e, at, at);
         if x == 247 {
-            e.key(VK_6);
-            e.key(VK_RETURN);
+            e.key(KeyCode::Digit6);
+            e.key(KeyCode::Enter);
         }
     }
     let m = &e.state.history.marks[4];
@@ -585,7 +656,7 @@ fn coverage_respects_selection_and_preview_matches_export() {
         mark.extend(pt(226, 123));
         let mut history = History::default();
         frame.pixels().fill(0xffffff);
-        unsafe { draw::annotations(&mut frame, sel, &history, Some(&mark), None, None) };
+        draw::annotations(&mut frame, sel, &history, Some(&mark), None, None);
         let preview = frame.pixels().to_vec();
         let mut transitions = 0;
         for (i, pixel) in preview.iter().enumerate() {
@@ -603,7 +674,7 @@ fn coverage_respects_selection_and_preview_matches_export() {
         assert!(transitions > 2, "{tool:?} has no smoothed edge");
         history.commit(mark);
         frame.pixels().fill(0xffffff);
-        unsafe { draw::annotations(&mut frame, sel, &history, None, None, None) };
+        draw::annotations(&mut frame, sel, &history, None, None, None);
         assert!(preview == frame.pixels());
     }
 }
@@ -613,7 +684,7 @@ fn palette_centers_are_exact_and_edges_are_smooth() {
     let mut e = sample();
     for dpi in [96, 120, 144, 192] {
         e.state.dpi = dpi;
-        assert!(unsafe { e.render(true) });
+        assert!(e.render(true));
         let opts = bars(&e).1;
         for (i, x) in [119, 141, 163, 185, 207].into_iter().enumerate() {
             let x = opts.l + e.state.px(x);
@@ -648,11 +719,18 @@ fn picker_preview_cancel_commit_undo() {
     let sv = pt(panel.l + 85, panel.t + 60);
     drag_to(&mut e, sv, pt(sv.x + 50, sv.y + 10));
     assert_ne!(e.state.history.marks[1].color, COLORS[0]);
-    assert_eq!(e.key(VK_ESCAPE), None);
+    assert_eq!(e.key(KeyCode::Escape), None);
     assert_eq!(e.state.history.marks[1].color, COLORS[0]);
     drag_to(&mut e, p, p);
-    for k in b"BC23AD" {
-        assert_eq!(e.key(*k as u16), None);
+    for k in [
+        KeyCode::KeyB,
+        KeyCode::KeyC,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::KeyA,
+        KeyCode::KeyD,
+    ] {
+        assert_eq!(e.key(k), None);
     }
     assert_eq!(e.state.history.marks[1].color, 0xbc23ad);
     let ok = pt(panel.l + 192, panel.t + 314);
@@ -675,28 +753,35 @@ fn numeric_arrow_and_custom_color() {
         let a = e.size_box().unwrap();
         let at = pt(a.l + 12, a.t + 11);
         drag_to(&mut e, at, at);
-        e.key(VK_1);
-        e.key(VK_3);
-        e.key(VK_UP);
-        assert_eq!(e.key(VK_RETURN), None);
+        e.key(KeyCode::Digit1);
+        e.key(KeyCode::Digit3);
+        e.key(KeyCode::ArrowUp);
+        assert_eq!(e.key(KeyCode::Enter), None);
         assert_eq!(e.state.arrow_width, 14);
         drag_to(&mut e, at, at);
-        e.key(VK_9);
-        e.key(VK_9);
+        e.key(KeyCode::Digit9);
+        e.key(KeyCode::Digit9);
         assert_eq!(e.state.arrow_width, 24);
-        e.key(VK_ESCAPE);
+        e.key(KeyCode::Escape);
         assert_eq!(e.state.arrow_width, 14);
         let opts = bars(&e).1;
         let p = pt(opts.r - 19, opts.t + 16);
         drag_to(&mut e, p, p);
-        for k in b"ABC123" {
-            e.key(*k as u16);
+        for k in [
+            KeyCode::KeyA,
+            KeyCode::KeyB,
+            KeyCode::KeyC,
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+        ] {
+            e.key(k);
         }
-        e.key(VK_RETURN);
+        e.key(KeyCode::Enter);
         drag_to(&mut e, pt(555, 376), pt(892, 450));
         let mark = e.state.history.marks.last().unwrap();
         assert_eq!((mark.color, mark.width), (0xabc123, 14));
-        assert!(unsafe { e.render(true) });
+        assert!(e.render(true));
     }
 }
 
@@ -718,7 +803,7 @@ fn property_panel_near_edges_and_short_steps() {
         assert_eq!(e.state.property(true), (before + 1).min(24));
         let input = pt(size.l + e.state.px(9), size.t + e.state.px(8));
         drag_to(&mut e, input, input);
-        for k in [VK_2, VK_4, VK_TAB] {
+        for k in [KeyCode::Digit2, KeyCode::Digit4, KeyCode::Tab] {
             e.key(k);
         }
         assert_eq!(e.state.property(true), 24);
@@ -730,8 +815,8 @@ fn property_panel_near_edges_and_short_steps() {
         let a = edit.panel;
         assert!(a.l >= 0 && a.t >= 0 && a.r <= 1280 && a.b <= 1024);
         assert!(!a.contains(button));
-        assert!(unsafe { e.render(true) });
-        e.key(VK_ESCAPE);
+        assert!(e.render(true));
+        e.key(KeyCode::Escape);
         e.state.apply_property(true, 1);
     }
 }
@@ -745,8 +830,15 @@ fn original_swatch_resets_preview_without_an_undo_entry() {
         e.state.selected = Some(1);
         e.begin_edit(false);
         let first = e.state.history.marks[1].color;
-        for k in b"2563EB" {
-            e.key(*k as u16);
+        for k in [
+            KeyCode::Digit2,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit3,
+            KeyCode::KeyE,
+            KeyCode::KeyB,
+        ] {
+            e.key(k);
         }
         assert_eq!(e.state.history.marks[1].color, COLORS[1]);
         let edit = e.state.edit.as_ref().unwrap();
@@ -770,20 +862,27 @@ fn picker_pixels_match_mouse_preview_at_fractional_dpi() {
         e.state.dpi = dpi;
         e.state.tool = Some(Tool::Arrow);
         e.begin_edit(false);
-        for k in b"2563EB" {
-            e.key(*k as u16);
+        for k in [
+            KeyCode::Digit2,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit3,
+            KeyCode::KeyE,
+            KeyCode::KeyB,
+        ] {
+            e.key(k);
         }
         let plane = e.state.edit.as_ref().unwrap().plane();
         for (x, y) in [(25, 33), (70, 82), (41, 51)] {
             let p = pt(plane.l + plane.w() * x / 100, plane.t + plane.h() * y / 100);
-            assert!(unsafe { e.render(true) });
+            assert!(e.render(true));
             let i = (p.y * e.frame.w + p.x) as usize;
             let pixel = e.frame.pixels()[i] & 0xffffff;
             drag_to(&mut e, p, p);
             assert_eq!(e.state.property(false), pixel, "DPI {dpi}, point {p:?}");
             assert_eq!(e.state.edit.as_ref().unwrap().value(), Some(pixel));
         }
-        e.key(VK_ESCAPE);
+        e.key(KeyCode::Escape);
     }
 }
 
@@ -817,14 +916,14 @@ fn step_controls_follow_their_dividers_at_each_scale() {
                     .as_ref()
                     .is_some_and(|edit| edit.field == Field::Size)
             );
-            for key in [VK_2, VK_3, VK_RETURN] {
+            for key in [KeyCode::Digit2, KeyCode::Digit3, KeyCode::Enter] {
                 e.key(key);
             }
             for (row, expected) in [(y - 1, 24), (y, 23)] {
                 let click = pt(x, row);
                 drag_to(&mut e, click, click);
                 assert_eq!(e.state.history.marks[4].width, expected);
-                assert!(unsafe { e.render(true) });
+                assert!(e.render(true));
             }
         }
         let m = &e.state.history.marks[4];
@@ -832,7 +931,7 @@ fn step_controls_follow_their_dividers_at_each_scale() {
         let color = m.color;
         let index = (inside.y * e.frame.w + inside.x) as usize;
         assert_eq!(e.frame.pixels()[index] & 0xffffff, color);
-        assert!(unsafe { e.render(false) });
+        assert!(e.render(false));
         assert_eq!(e.frame.pixels()[index] & 0xffffff, color);
     }
 }
@@ -847,7 +946,7 @@ fn shape_width_and_color_before_and_after_drawing() {
             let field = e.size_box().unwrap();
             let input = pt(field.l + e.state.px(15), field.t + e.state.px(14));
             drag_to(&mut e, input, input);
-            for k in [VK_1, VK_2, VK_RETURN] {
+            for k in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Enter] {
                 e.key(k);
             }
             assert_eq!(
@@ -856,7 +955,7 @@ fn shape_width_and_color_before_and_after_drawing() {
             );
             drag_to(&mut e, pt(580, 395), pt(820, 555));
             assert_eq!(e.state.history.marks[4].width, 12);
-            e.key(b'V' as u16);
+            e.key(KeyCode::KeyV);
             let center = pt(700, 475);
             drag_to(&mut e, center, center);
             assert_eq!(e.state.selected, Some(4));
@@ -867,19 +966,26 @@ fn shape_width_and_color_before_and_after_drawing() {
             assert_eq!(e.state.property(true), 13);
             let input = pt(popup.l + e.state.px(52), popup.t + e.state.px(18));
             drag_to(&mut e, input, input);
-            e.key(VK_9);
-            e.key(VK_9);
+            e.key(KeyCode::Digit9);
+            e.key(KeyCode::Digit9);
             assert_eq!(e.state.property(true), 24);
-            e.key(VK_ESCAPE);
+            e.key(KeyCode::Escape);
             assert_eq!(e.state.property(true), 13);
             let color = pt(popup.l + e.state.px(18), popup.t + e.state.px(18));
             drag_to(&mut e, color, color);
-            for k in b"ABC123" {
-                e.key(*k as u16);
+            for k in [
+                KeyCode::KeyA,
+                KeyCode::KeyB,
+                KeyCode::KeyC,
+                KeyCode::Digit1,
+                KeyCode::Digit2,
+                KeyCode::Digit3,
+            ] {
+                e.key(k);
             }
-            e.key(VK_RETURN);
+            e.key(KeyCode::Enter);
             assert_eq!(e.state.property(false), 0xabc123);
-            let mut image = unsafe { e.output().unwrap() };
+            let mut image = e.output().unwrap();
             let sample = ((395 - e.state.sel.t) * image.w + 700 - e.state.sel.l) as usize;
             assert_eq!(image.pixels()[sample] & 0xffffff, 0xabc123);
             e.state.history.undo();
@@ -896,17 +1002,21 @@ fn shape_width_and_color_before_and_after_drawing() {
     }
 }
 
-#[test]
-#[ignore = "opens a white-on-white pin on a synthetic desktop"]
-fn stitch_pin() {
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let mut e = sample();
-        let hwnd = window(&mut e).unwrap();
-        let mut image = Surface::new(1680, 1040).unwrap();
-        image.pixels().fill(0xffffff);
-        pinned::check_pin(hwnd, image);
-        DestroyWindow(hwnd);
+fn bgr(c: u32) -> u32 {
+    (c.swap_bytes() >> 8) & 0xffffff
+}
+
+pub(super) unsafe fn shape(dc: HDC, a: Area, r: i32, stroke: u32, width: i32, fill: Option<u32>) {
+    let pen = CreatePen(PS_SOLID, width, bgr(stroke));
+    let brush = fill.map(|c| CreateSolidBrush(bgr(c)));
+    let op = SelectObject(dc, pen);
+    let ob = SelectObject(dc, brush.unwrap_or_else(|| GetStockObject(NULL_BRUSH)));
+    RoundRect(dc, a.l, a.t, a.r, a.b, r * 2, r * 2);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+    if let Some(b) = brush {
+        DeleteObject(b);
     }
 }
 
@@ -920,32 +1030,32 @@ fn enter_text(e: &mut Editor, value: &str) {
 fn reedit_text_preserves_order_and_undo() {
     let mut e = sample();
     let p = pt(640, 480);
-    e.key(VK_T);
+    e.key(KeyCode::KeyT);
     drag_to(&mut e, p, p);
     enter_text(&mut e, "原文字👩‍💻");
-    e.key(VK_RETURN);
-    e.key(VK_R);
+    e.key(KeyCode::Enter);
+    e.key(KeyCode::KeyR);
     drag_to(&mut e, pt(850, 510), pt(922, 620));
-    e.key(VK_V);
+    e.key(KeyCode::KeyV);
     let inside = pt(661, 491);
     drag_to(&mut e, inside, inside);
     assert_eq!(e.state.selected, Some(4));
-    assert_eq!(e.key(VK_RETURN), None);
+    assert_eq!(e.key(KeyCode::Enter), None);
     assert!(e.state.typing());
-    e.key(VK_BACK);
+    e.key(KeyCode::Backspace);
     assert_eq!(e.state.history.marks[4].text, "原文字");
-    e.key(VK_HOME);
-    e.key(VK_DELETE);
-    e.key(VK_RIGHT);
+    e.key(KeyCode::Home);
+    e.key(KeyCode::Delete);
+    e.key(KeyCode::ArrowRight);
     enter_text(&mut e, "本");
-    e.key(VK_END);
+    e.key(KeyCode::End);
     enter_text(&mut e, "🚀");
     let size = e.size_box().unwrap();
     let step = pt(size.r - 9, size.t + 6);
     drag_to(&mut e, step, step);
     e.state.apply_property(false, 0x123456);
-    assert!(unsafe { e.render(true) });
-    assert_eq!(e.key(VK_RETURN), None);
+    assert!(e.render(true));
+    assert_eq!(e.key(KeyCode::Enter), None);
     assert_eq!(e.state.history.marks.len(), 6);
     let m = &e.state.history.marks[4];
     assert_eq!(
@@ -967,7 +1077,7 @@ fn reedit_text_preserves_order_and_undo() {
     assert!(e.state.typing());
     enter_text(&mut e, "取消");
     e.state.apply_property(true, 15);
-    assert_eq!(e.key(VK_ESCAPE), None);
+    assert_eq!(e.key(KeyCode::Escape), None);
     assert_eq!(e.state.history.marks[4].text, "文本字🚀");
     assert_eq!(e.state.history.marks[4].width, 21);
     e.state.history.undo();
@@ -980,34 +1090,34 @@ fn select_replace_clear_and_export_text() {
         let mut e = sample();
         e.state.dpi = dpi;
         let p = pt(625, 460);
-        e.key(VK_T);
+        e.key(KeyCode::KeyT);
         drag_to(&mut e, p, p);
         enter_text(&mut e, "修改这里");
-        e.key(VK_RETURN);
-        let mut before = unsafe { e.output().unwrap() };
+        e.key(KeyCode::Enter);
+        let mut before = e.output().unwrap();
         let a = e.mark_bounds(&e.state.history.marks[4]);
         let near = pt(a.l + 2, a.t + a.h() / 2);
         drag_to(&mut e, near, near);
         assert!(e.state.typing());
-        let mut unchanged = unsafe { e.output().unwrap() };
+        let mut unchanged = e.output().unwrap();
         assert!(before.pixels() == unchanged.pixels());
-        e.key(VK_V);
+        e.key(KeyCode::KeyV);
         drag_to(&mut e, near, near);
         drag_to(&mut e, near, near);
         assert!(e.state.typing());
         let end = pt(a.r, near.y);
         drag_to(&mut e, near, end);
-        assert!(unsafe { e.render(true) });
+        assert!(e.render(true));
         enter_text(&mut e, "替换");
         let blank = pt(760, 568);
         drag_to(&mut e, blank, blank);
         assert!(!e.state.typing());
         assert_eq!(e.state.history.marks[4].text, "替换");
         drag_to(&mut e, near, near);
-        e.key(VK_RETURN);
-        e.key(VK_BACK);
-        e.key(VK_BACK);
-        e.key(VK_RETURN);
+        e.key(KeyCode::Enter);
+        e.key(KeyCode::Backspace);
+        e.key(KeyCode::Backspace);
+        e.key(KeyCode::Enter);
         assert_eq!(e.state.history.marks.len(), 4);
         e.state.history.undo();
         assert_eq!(e.state.history.marks[4].text, "替换");
@@ -1017,37 +1127,36 @@ fn select_replace_clear_and_export_text() {
 }
 
 #[test]
-#[ignore = "dispatches a text double-click and committed IME characters in a real Windows editor"]
 fn text_window_input() {
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let mut e = sample();
-        let hwnd = window(&mut e).unwrap();
-        let mut previous = [0; 256];
-        assert_ne!(GetKeyboardState(previous.as_mut_ptr()), 0);
-        assert_ne!(SetKeyboardState([0u8; 256].as_ptr()), 0);
-        let mut mark = Mark::new(Tool::Text, pt(620, 470), COLORS[1], 20);
-        mark.text = "原文字".into();
-        e.state.history.commit(mark);
-        e.state.tool = None;
-        let post = |message, w, l| assert_ne!(PostMessageW(hwnd, message, w, l), 0);
-        for event in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
-            post(event, 0, (480 << 16) | 645);
-        }
-        post(WM_KEYDOWN, VK_END as _, 0);
-        post(WM_KEYDOWN, VK_BACK as _, 0);
-        SendMessageW(hwnd, WM_IME_CHAR, '稿' as usize, 0);
-        post(WM_KEYDOWN, VK_RETURN as _, 0);
-        post(WM_KEYDOWN, VK_F3 as _, 0);
-        post(WM_DISPLAYCHANGE, 0, 0);
-        let result = edit(hwnd, &mut e);
-        SetKeyboardState(previous.as_ptr());
-        DestroyWindow(hwnd);
-        assert!(result.is_some());
-        assert_eq!(e.state.history.marks[4].text, "原文稿");
-        e.state.history.undo();
-        assert_eq!(e.state.history.marks[4].text, "原文字");
+    let mut e = sample();
+    let mut mark = Mark::new(Tool::Text, pt(620, 470), COLORS[1], 20);
+    mark.text = "原文字".into();
+    e.state.history.commit(mark);
+    e.state.tool = None;
+    let mut session = Session::new(&mut e);
+    for button in [Button::Down, Button::Up, Button::Double, Button::Up] {
+        assert!(session.input(Input::Pointer(button, pt(645, 480), None, 0)));
     }
+    assert!(session.ime().is_some());
+    for key in [KeyCode::End, KeyCode::Backspace] {
+        assert!(session.input(Input::Key(key, false)));
+    }
+    session.redraw();
+    let before = session.frame().to_vec();
+    assert!(session.input(Input::Preedit("gao".into(), Some(3))));
+    session.redraw();
+    assert!(session.frame() != before);
+    assert!(session.input(Input::Preedit(String::new(), None)));
+    session.redraw();
+    assert!(session.frame() == before);
+    assert!(session.input(Input::Text("稿".into())));
+    assert!(session.input(Input::Key(KeyCode::Enter, false)));
+    assert!(session.ime().is_none());
+    assert!(!session.input(Input::Key(KeyCode::F3, false)));
+    assert!(session.pinned.is_some());
+    assert_eq!(e.state.history.marks[4].text, "原文稿");
+    e.state.history.undo();
+    assert_eq!(e.state.history.marks[4].text, "原文字");
 }
 
 #[test]
@@ -1055,7 +1164,7 @@ fn plain_step_never_draws_a_leader() {
     for dpi in [96, 120, 144, 192] {
         let mut e = sample();
         e.state.dpi = dpi;
-        e.key(VK_N);
+        e.key(KeyCode::KeyN);
         assert!(!e.state.step_arrow);
         let p = pt(620, 465);
         let q = pt(863, 367);
@@ -1068,15 +1177,15 @@ fn plain_step_never_draws_a_leader() {
             assert!(!draft.has_leader());
             let center = draft.start;
             assert_eq!(center, end);
-            assert!(unsafe { e.render(true) });
+            assert!(e.render(true));
             e.release();
             let m = &e.state.history.marks[4];
             assert_eq!((m.start, m.end), (center, center));
             assert!(!m.has_leader());
-            let mut actual = unsafe { e.output().unwrap() };
+            let mut actual = e.output().unwrap();
             e.state.history.undo();
             drag_to(&mut e, center, center);
-            let mut expected = unsafe { e.output().unwrap() };
+            let mut expected = e.output().unwrap();
             assert!(actual.pixels() == expected.pixels());
             e.state.history.undo();
         }
@@ -1088,10 +1197,10 @@ fn plain_step_controls_only_add_leader_by_explicit_choice() {
     for dpi in [96, 120, 144, 192] {
         let mut e = sample();
         e.state.dpi = dpi;
-        e.key(VK_N);
+        e.key(KeyCode::KeyN);
         let center = pt(680, 460);
         drag_to(&mut e, center, center);
-        e.key(VK_V);
+        e.key(KeyCode::KeyV);
         drag_to(&mut e, center, center);
         assert_eq!(e.state.selected, Some(4));
         assert!(e.state.plain_step());
@@ -1128,7 +1237,7 @@ fn plain_step_controls_only_add_leader_by_explicit_choice() {
         e.state.history.redo();
         assert!(e.state.plain_step());
         let next = pt(820, 540);
-        e.key(VK_N);
+        e.key(KeyCode::KeyN);
         drag_to(&mut e, center, next);
         assert_eq!(e.state.history.marks[5].start, next);
         assert!(!e.state.history.marks[5].has_leader());
@@ -1183,7 +1292,7 @@ fn capture_pointer_states() {
 #[test]
 fn brush_properties_and_undo() {
     let mut e = sample();
-    e.key(b'H' as _);
+    e.key(KeyCode::KeyH);
     assert_eq!(e.state.tool, Some(Tool::Highlighter));
     let a = bars(&e).1;
     assert_eq!(a.w(), 424);
@@ -1197,7 +1306,7 @@ fn brush_properties_and_undo() {
     assert_eq!(e.state.highlight.color, 0xff9ec7);
     assert_eq!((e.state.highlight.flex, e.state.highlight.width), (16, 6));
     drag_to(&mut e, pt(610, 520), pt(760, 520));
-    e.key(b'V' as _);
+    e.key(KeyCode::KeyV);
     let p = pt(690, 525);
     drag_to(&mut e, p, p);
     assert_eq!(e.state.selected, Some(4));
@@ -1210,8 +1319,8 @@ fn brush_properties_and_undo() {
     click(&mut e, 105);
     assert!(e.state.edit.is_some());
     e.state.end_edit(false);
-    for key in *b"PB" {
-        e.key(key as _);
+    for key in [KeyCode::KeyP, KeyCode::KeyB] {
+        e.key(key);
         assert_eq!(e.state.tool, Some(Tool::Pen));
         assert_eq!(e.state.active_color(), 0x1e1b2e);
     }
@@ -1221,16 +1330,17 @@ fn brush_properties_and_undo() {
 #[ignore = "opens the synthetic capture window for brush verification"]
 fn stitch_brushes() {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
         let mut e = sample();
-        let hwnd = window(&mut e).unwrap();
+        let hwnd_owner = window(&mut e).unwrap();
+        let hwnd = hwnd_owner.raw();
         for (tool, name) in [
             (Tool::Highlighter, "marker"),
             (Tool::Pen, "pen"),
             (Tool::Eraser, "eraser"),
         ] {
             if tool == Tool::Eraser {
-                e.key(b'E' as _);
+                e.key(KeyCode::KeyE);
                 drag_to(&mut e, pt(440, 504), pt(440, 578));
                 drag_to(&mut e, pt(800, 600), pt(800, 715));
                 e.motion(pt(949, 646));
@@ -1285,29 +1395,23 @@ fn stitch_brushes() {
                 e.motion(pt(720, 655));
             }
             assert!(e.render(true));
-            present(hwnd, &e.frame, 1280, 1024);
-            let mut shot = Surface::new(1280, 1024).unwrap();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, e.frame.dc as isize);
-            assert_ne!(
-                SendMessageW(hwnd, WM_PRINTCLIENT, shot.dc as usize, PRF_CLIENT as isize),
-                0
-            );
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            hwnd_owner.present(e.frame.rgb(), (1280, 1024));
+            let mut shot = backend::snapshot(hwnd, 1280, 1024);
             assert_eq!(shot.pixels(), e.frame.pixels());
             shot.encode(
                 std::fs::File::create(format!("../../target/capture-{name}-client.png")).unwrap(),
             )
             .unwrap();
         }
-        DestroyWindow(hwnd);
+        drop(hwnd_owner);
     }
 }
 
 #[test]
 fn eraser_controls_and_output() {
     let mut e = sample();
-    let original = unsafe { e.output().unwrap().pixels().to_vec() };
-    e.key(b'E' as _);
+    let original = e.output().unwrap().pixels().to_vec();
+    e.key(KeyCode::KeyE);
     assert_eq!(e.state.tool, Some(Tool::Eraser));
     let opts = bars(&e).1;
     assert_eq!(opts.w(), 438);
@@ -1319,15 +1423,15 @@ fn eraser_controls_and_output() {
     drag_to(&mut e, pos(197), pos(269));
     assert_eq!(e.state.eraser_size, 64);
     drag_to(&mut e, pt(314, 322), pt(950, 578));
-    assert!(unsafe { e.output().unwrap().pixels() == original });
+    assert!(e.output().unwrap().pixels() == original);
     e.state.tool = Some(Tool::Highlighter);
     drag_to(&mut e, pt(410, 532), pt(570, 532));
-    e.key(b'E' as _);
+    e.key(KeyCode::KeyE);
     e.motion(pt(470, 532));
     assert_eq!(e.cursor_kind(), cursor::Kind::Eraser);
     e.press();
     e.release();
-    let mut out = unsafe { e.output().unwrap() };
+    let mut out = e.output().unwrap();
     let i = (532 - 226) * 840 + 470 - 280;
     assert_eq!(out.pixels()[i], original[i]);
     assert_ne!(out.pixels()[i + 60], original[i + 60]);
@@ -1349,21 +1453,21 @@ fn sampler_preserves_selection_and_history() {
     let color = e.source.sample(pt(18, 20)).unwrap();
     assert_ne!(old, color);
     assert_eq!(e.cursor_kind(), cursor::Kind::Picker);
-    assert_eq!(e.sample_key(VK_RETURN, true), Some(Action::CopySample));
+    assert_eq!(e.sample_key(KeyCode::Enter, true), Some(Action::CopySample));
     assert_eq!(e.state.history.marks[0].color, old);
-    e.key(VK_ESCAPE);
+    e.key(KeyCode::Escape);
     assert!(e.sampler.is_none());
-    e.key(VK_I);
+    e.key(KeyCode::KeyI);
     e.confirm_sample(false);
     assert_eq!(e.state.history.marks[0].color, color);
     e.state.history.undo();
     assert_eq!(e.state.history.marks[0].color, old);
     e.state.selected = None;
     e.state.tool = Some(Tool::Highlighter);
-    e.key(VK_I);
+    e.key(KeyCode::KeyI);
     e.motion(pt(325, 352));
     let original = e.source.sample(e.state.cursor).unwrap();
-    e.sample_key(VK_SPACE, false);
+    e.sample_key(KeyCode::Space, false);
     assert_eq!(e.state.highlight.color, original);
     assert_eq!(e.state.tool, Some(Tool::Highlighter));
 }
@@ -1374,29 +1478,30 @@ fn standalone_sampler_edges_and_confirmation() {
     e.state.chosen = false;
     e.sampler = Some(Sampler::Standalone);
     e.motion(pt(1279, 1023));
-    e.sample_key(VK_RIGHT, false);
-    e.sample_key(VK_DOWN, true);
+    e.sample_key(KeyCode::ArrowRight, false);
+    e.sample_key(KeyCode::ArrowDown, true);
     assert_eq!(e.state.cursor, pt(1279, 1023));
-    e.sample_key(VK_LEFT, true);
-    e.sample_key(VK_UP, false);
+    e.sample_key(KeyCode::ArrowLeft, true);
+    e.sample_key(KeyCode::ArrowUp, false);
     assert_eq!(e.state.cursor, pt(1269, 1022));
     for p in [pt(0, 0), pt(1279, 1023), pt(2, 1023), pt(1279, 0)] {
         e.motion(p);
-        assert!(unsafe { e.render(true) });
+        assert!(e.render(true));
         assert_eq!(e.frame.sample(p), e.source.sample(p));
     }
     assert_eq!(e.press(), Some(Action::Color));
-    assert_eq!(e.key(VK_RETURN), Some(Action::Color));
-    assert_eq!(e.key(VK_ESCAPE), Some(Action::Cancel));
+    assert_eq!(e.key(KeyCode::Enter), Some(Action::Color));
+    assert_eq!(e.key(KeyCode::Escape), Some(Action::Cancel));
 }
 
 #[test]
 #[ignore]
 fn stitch_samplers() {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
         let mut e = sample();
-        let hwnd = window(&mut e).unwrap();
+        let hwnd_owner = window(&mut e).unwrap();
+        let hwnd = hwnd_owner.raw();
         for (mode, name) in [
             (Sampler::Editor, "eyedropper"),
             (Sampler::Standalone, "sampler"),
@@ -1404,14 +1509,8 @@ fn stitch_samplers() {
             e.sampler = Some(mode);
             e.motion(pt(958, 265));
             assert!(e.render(true));
-            present(hwnd, &e.frame, 1280, 1024);
-            let mut shot = Surface::new(1280, 1024).unwrap();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, e.frame.dc as isize);
-            assert_ne!(
-                SendMessageW(hwnd, WM_PRINTCLIENT, shot.dc as usize, PRF_CLIENT as isize),
-                0
-            );
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            hwnd_owner.present(e.frame.rgb(), (1280, 1024));
+            let mut shot = backend::snapshot(hwnd, 1280, 1024);
             assert_eq!(shot.pixels(), e.frame.pixels());
             assert_eq!(shot.sample(pt(1038, 345)), e.source.sample(e.state.cursor));
             shot.encode(
@@ -1419,14 +1518,14 @@ fn stitch_samplers() {
             )
             .unwrap();
         }
-        DestroyWindow(hwnd);
+        drop(hwnd_owner);
     }
 }
 
 #[test]
 fn ruler_overlay_has_no_export_or_history_effect() {
     let mut e = sample();
-    let image = unsafe { e.output().unwrap().pixels().to_vec() };
+    let image = e.output().unwrap().pixels().to_vec();
     let bar = bars(&e).0;
     let button = pt(bar.l + 437, bar.t + 20);
     drag_to(&mut e, button, button);
@@ -1439,18 +1538,21 @@ fn ruler_overlay_has_no_export_or_history_effect() {
     e.motion(pt(a.l + 8, a.t + 8));
     assert_eq!(e.press(), Some(Action::CopyDistance));
     e.release();
-    assert_eq!(e.ruler_key(VK_C, true, false), Some(Action::CopyDistance));
-    e.ruler_key(VK_RIGHT, false, true);
-    e.ruler_key(VK_UP, false, false);
+    assert_eq!(
+        e.ruler_key(KeyCode::KeyC, true, false),
+        Some(Action::CopyDistance)
+    );
+    e.ruler_key(KeyCode::ArrowRight, false, true);
+    e.ruler_key(KeyCode::ArrowUp, false, false);
     assert_eq!(
         e.ruler.as_ref().unwrap().measurement.unwrap().end,
         pt(610, 444)
     );
-    assert!(unsafe { e.render(true) });
-    assert!(unsafe { e.output().unwrap().pixels() == image });
-    assert_eq!(e.key(VK_R), None);
+    assert!(e.render(true));
+    assert!(e.output().unwrap().pixels() == image);
+    assert_eq!(e.key(KeyCode::KeyR), None);
     assert!(e.ruler.as_ref().unwrap().measurement.is_none());
-    assert_eq!(e.key(VK_ESCAPE), None);
+    assert_eq!(e.key(KeyCode::Escape), None);
     assert!(e.ruler.is_none());
     assert_eq!(e.state.history.marks.len(), 4);
     assert_eq!(e.state.tool, Some(Tool::Rect));
@@ -1473,42 +1575,37 @@ fn standalone_ruler_edges_and_snap() {
         let m = e.ruler.as_ref().unwrap().measurement.unwrap();
         let a = e.readout_box(m);
         assert!(a.l >= 0 && a.t >= 0 && a.r <= 1280 && a.b <= 1024 && !a.contains(m.end));
-        assert!(unsafe { e.render(true) });
+        assert!(e.render(true));
     }
-    assert_eq!(e.key(VK_ESCAPE), Some(Action::Cancel));
+    assert_eq!(e.key(KeyCode::Escape), Some(Action::Cancel));
 }
 
 #[test]
 #[ignore]
 fn stitch_ruler() {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
         let mut e = sample();
-        let hwnd = window(&mut e).unwrap();
+        let hwnd_owner = window(&mut e).unwrap();
+        let hwnd = hwnd_owner.raw();
         for name in ["measure", "ruler"] {
             if name == "measure" {
-                e.key(VK_D);
+                e.key(KeyCode::KeyD);
             } else {
                 e.state.chosen = false;
                 e.ruler = Some(Ruler::default());
             }
             drag_to(&mut e, pt(310, 335), pt(558, 481));
             assert!(e.render(true));
-            present(hwnd, &e.frame, 1280, 1024);
-            let mut shot = Surface::new(1280, 1024).unwrap();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, e.frame.dc as isize);
-            assert_ne!(
-                SendMessageW(hwnd, WM_PRINTCLIENT, shot.dc as usize, PRF_CLIENT as isize),
-                0
-            );
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            hwnd_owner.present(e.frame.rgb(), (1280, 1024));
+            let mut shot = backend::snapshot(hwnd, 1280, 1024);
             assert_eq!(shot.pixels(), e.frame.pixels());
             shot.encode(
                 std::fs::File::create(format!("../../target/capture-{name}-client.png")).unwrap(),
             )
             .unwrap();
         }
-        DestroyWindow(hwnd);
+        drop(hwnd_owner);
     }
 }
 
@@ -1519,7 +1616,7 @@ fn frozen_pointer_export() {
         let mut plain = e.output().unwrap();
         let cursor = LoadCursorW(null_mut(), IDC_ARROW);
         let point = pt(940, 560);
-        e.pointer = cursor::Snapshot::copy(cursor, point);
+        e.pointer = cursor::copy(cursor, point);
         assert_eq!(plain.pixels(), e.output().unwrap().pixels());
         e.show_pointer = true;
         e.state.cursor = pt(411, 400);
@@ -1539,9 +1636,9 @@ fn frozen_pointer_export() {
             let y = i / 840 + 226;
             assert_eq!(visible.pixels()[i], e.frame.pixels()[y * 1280 + x]);
         }
-        e.pointer = cursor::Snapshot::copy(cursor, pt(e.state.sel.l - 1, 560));
+        e.pointer = cursor::copy(cursor, pt(e.state.sel.l - 1, 560));
         assert_eq!(plain.pixels(), e.output().unwrap().pixels());
-        e.pointer = cursor::Snapshot::copy(cursor, point);
+        e.pointer = cursor::copy(cursor, point);
         e.show_pointer = false;
         assert_eq!(plain.pixels(), e.output().unwrap().pixels());
     }
@@ -1551,26 +1648,584 @@ fn frozen_pointer_export() {
 #[ignore = "shows the synthetic selection with a frozen Windows pointer"]
 fn frozen_pointer_window() {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
         let mut e = sample();
-        e.pointer = cursor::Snapshot::copy(LoadCursorW(null_mut(), IDC_ARROW), pt(940, 560));
-        let hwnd = window(&mut e).unwrap();
+        e.pointer = cursor::copy(LoadCursorW(null_mut(), IDC_ARROW), pt(940, 560));
+        let hwnd_owner = window(&mut e).unwrap();
+        let hwnd = hwnd_owner.raw();
         e.motion(pt(411, 400));
         for (show, name) in [(false, "off"), (true, "on"), (false, "restored")] {
             e.show_pointer = show;
             assert!(e.render(true));
-            present(hwnd, &e.frame, 1280, 1024);
+            hwnd_owner.present(e.frame.rgb(), (1280, 1024));
             let mut shot = Surface::new(1280, 1024).unwrap();
             let dc = GetDC(hwnd);
-            assert_ne!(BitBlt(shot.dc, 0, 0, 1280, 1024, dc, 0, 0, SRCCOPY), 0);
+            assert_ne!(BitBlt(shot.dc(), 0, 0, 1280, 1024, dc, 0, 0, SRCCOPY), 0);
             ReleaseDC(hwnd, dc);
             shot.encode(std::fs::File::create(format!("../../target/ptr-{name}.png")).unwrap())
                 .unwrap();
         }
-        PostMessageW(hwnd, crate::pins::ENABLE, 0, 0);
-        PostMessageW(hwnd, WM_RBUTTONUP, 0, 0);
-        edit(hwnd, &mut e);
+        assert!(Session::new(&mut e).input(Input::Shortcut));
         assert!(e.show_pointer);
-        DestroyWindow(hwnd);
+        drop(hwnd_owner);
+    }
+}
+
+pub(super) unsafe fn create_font(size: i32, weight: i32, face: *const u16) -> HFONT {
+    CreateFontW(
+        -size,
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as _,
+        0,
+        0,
+        ANTIALIASED_QUALITY as _,
+        0,
+        face,
+    )
+}
+#[cfg(test)]
+pub(super) unsafe fn label_with_font(dc: HDC, a: Area, s: &str, f: HFONT, color: u32) {
+    let old = SelectObject(dc, f);
+    SetBkMode(dc, TRANSPARENT as _);
+    SetTextColor(dc, (color.swap_bytes() >> 8) & 0xffffff);
+    let mut r = RECT {
+        left: a.l,
+        top: a.t,
+        right: a.r,
+        bottom: a.b,
+    };
+    DrawTextW(
+        dc,
+        wide(s).as_ptr(),
+        -1,
+        &mut r,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    SelectObject(dc, old);
+}
+
+#[test]
+#[ignore = "isolated desktop only, reopens the window and verifies live ink"]
+fn live_editor() {
+    use std::{thread, time::Duration};
+    unsafe {
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
+        let mut e = sample();
+        e.state.tool = None;
+        for n in 0..5 {
+            if n == 1 {
+                // Return from a modal preview to the same editor event loop.
+                let (preview, _, _) = backend::preview().unwrap();
+                preview.show();
+                PostMessageW(preview.raw(), WM_CLOSE, 0, 0);
+                let _guard = preview.timer(1, 3000);
+                loop {
+                    match preview.event().unwrap() {
+                        Event::Close => break,
+                        Event::Timer(_) => panic!("preview did not close"),
+                        _ => {}
+                    }
+                }
+            }
+            if n >= 2 {
+                e = sample();
+                e.state.tool = Some(if n == 2 { Tool::Pen } else { Tool::Number });
+                e.state.step_mode(n == 4);
+            }
+            let worker = thread::spawn(move || {
+                for _ in 0..120 {
+                    thread::sleep(Duration::from_millis(50));
+                    let hwnd = FindWindowW(null(), CAPTURE_TITLE);
+                    let mut pid = 0;
+                    if hwnd.is_null() || IsWindowVisible(hwnd) == 0 {
+                        continue;
+                    }
+                    GetWindowThreadProcessId(hwnd, &mut pid);
+                    if pid != std::process::id() {
+                        continue;
+                    }
+                    thread::sleep(Duration::from_millis(350));
+                    if GetWindowThreadProcessId(hwnd, &mut pid) == 0
+                        || pid != std::process::id()
+                        || IsWindowVisible(hwnd) == 0
+                    {
+                        continue;
+                    }
+                    if n >= 2 {
+                        // Target only this synthetic editor. Keep the cursor on
+                        // the user's desktop untouched and sample before release.
+                        let send = |event, x: i32, y: i32| {
+                            PostMessageW(hwnd, event, 0, ((y << 16) | x) as isize)
+                        };
+                        send(WM_MOUSEMOVE, 460, 510);
+                        send(WM_LBUTTONDOWN, 460, 510);
+                        for i in 1..=100 {
+                            send(
+                                WM_MOUSEMOVE,
+                                460 + i * 5,
+                                510 + ((i as f32 * 0.12).sin() * 45.) as i32,
+                            );
+                            if i % 5 == 0 {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                        if GetWindowThreadProcessId(hwnd, &mut pid) == 0
+                            || pid != std::process::id()
+                            || IsWindowVisible(hwnd) == 0
+                        {
+                            continue;
+                        }
+                    }
+                    let shot = Surface::new(1280, 1024).unwrap();
+                    let dc = GetDC(hwnd);
+                    if dc.is_null() {
+                        continue;
+                    }
+                    let ok = BitBlt(shot.dc(), 0, 0, 1280, 1024, dc, 0, 0, SRCCOPY);
+                    ReleaseDC(hwnd, dc);
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    assert_ne!(ok, 0);
+                    return shot.rgb().to_vec();
+                }
+                panic!("missing editor")
+            });
+            assert!(edit(&mut e).is_none());
+            let pixels = worker.join().unwrap();
+            if n >= 2 {
+                let mark = e.state.pending.as_ref().unwrap();
+                if n == 2 {
+                    assert!(mark.tool == Tool::Pen && mark.path.len() > 8);
+                } else {
+                    assert_eq!(mark.tool, Tool::Number);
+                    assert_eq!(mark.has_leader(), n == 4);
+                    assert!(mark.end.x > 920);
+                }
+
+                let live = e.frame.rgb().to_vec();
+                e.render(true);
+                assert!(live == e.frame.rgb());
+                for y in 430..585 {
+                    for x in 430..990 {
+                        let i = y * 1280 + x;
+                        assert_eq!(pixels[i] & 0xffffff, live[i] & 0xffffff);
+                    }
+                }
+            }
+            let matches = pixels
+                .iter()
+                .zip(e.frame.rgb())
+                .filter(|(a, b)| (*a ^ *b) & 0xffffff == 0)
+                .count();
+            assert!(
+                matches > 1280 * 1024 * 95 / 100,
+                "only {matches} pixels matched"
+            );
+            let mut shot = Surface::software(1280, 1024).unwrap();
+            shot.pixels().copy_from_slice(&pixels);
+            shot.encode(std::fs::File::create(format!("../../target/overlay-{n}.png")).unwrap())
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn overlay_pressure_and_release() {
+    let mut e = sample();
+    e.state.tool = Some(Tool::Pen);
+    let mut session = Session::new(&mut e);
+    for (button, x, force) in [
+        (Button::Down, 440, 0.2),
+        (Button::Move, 530, 0.85),
+        (Button::Up, 560, 0.5),
+    ] {
+        assert!(session.input(Input::Pointer(button, pt(x, 520), Some(force), x as u32)));
+    }
+    assert_eq!(e.input.pressure, Some(0.5));
+    assert_eq!(e.state.history.marks.last().unwrap().tool, Tool::Pen);
+    assert!(e.state.drag.is_none());
+}
+
+#[test]
+#[ignore = "opens a real transparent pin on a white synthetic desktop"]
+fn stitch_pin() {
+    use possu_capture::{
+        overlay::{EventLoopBuilderExtWindows, ModifiersState},
+        pin::{self, Action as Cmd, Controls},
+    };
+    use std::time::{Duration, Instant};
+    struct Fixture {
+        backing: HWND,
+        start: Instant,
+        stage: usize,
+        shot: cpui_render::Capture,
+        toolbar: Option<(cpui_render::Capture, Area, f32)>,
+        scale: f32,
+    }
+    impl Controls for Fixture {
+        fn frame(&mut self, f: &mut cpui_render::Frame<'_>) {
+            self.scale = f.scale();
+            f.capture_into(f.bounds(), &mut self.shot);
+        }
+        fn toolbar_frame(&mut self, f: &mut cpui_render::Frame<'_>, bounds: Area) {
+            self.toolbar = Some((f.capture(f.bounds()), bounds, f.scale()));
+        }
+        fn focus(&mut self, _: bool) {}
+        fn matches(&self, _: KeyCode, _: ModifiersState) -> bool {
+            false
+        }
+        fn menu(&self) -> Option<Cmd> {
+            None
+        }
+        fn through(&mut self, _: bool) -> bool {
+            true
+        }
+        fn warning(&self, reason: &str) {
+            panic!("{reason}")
+        }
+        fn poll(&mut self) -> Option<Cmd> {
+            let delay = [80, 3100, 200, 200][self.stage];
+            if self.start.elapsed() < Duration::from_millis(delay) {
+                return None;
+            }
+            let name = ["client", "idle", "through", "restored"][self.stage];
+            unsafe {
+                let hwnd = FindWindowW(null(), windows_sys::w!("Possu Pin"));
+                let mut pid = 0;
+                assert!(
+                    !hwnd.is_null()
+                        && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                        && pid == std::process::id()
+                        && IsWindowVisible(hwnd) != 0
+                );
+                assert!(backend::sync_desktop());
+                let mut rect = RECT::default();
+                assert_ne!(GetWindowRect(hwnd, &mut rect), 0);
+                let hit = WindowFromPoint(POINT { x: 720, y: 600 });
+                let mut shot = Surface::new(2560, 2048).unwrap();
+                shot.pixels().fill(0xffffff);
+                assert_eq!(hit, if self.stage == 2 { self.backing } else { hwnd });
+                if self.stage == 2 {
+                    assert_ne!(GetForegroundWindow(), hwnd);
+                }
+                assert_eq!((rect.left, rect.top), (464, 356));
+                // The layered window has no GDI backing DC. Read back its actual
+                // CPUI frame, preserving premultiplied alpha over the white fixture.
+                use cpui_render::{Color, Renderer};
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                let mut renderer = Renderer::offscreen(
+                    w as f32 / self.scale,
+                    h as f32 / self.scale,
+                    self.scale,
+                    Color::hex(0),
+                )
+                .unwrap();
+                renderer.set_transparent(true);
+                assert!(renderer.draw(|frame| frame.restore(&self.shot, Color::hex(0).alpha(0.))));
+                let frame = renderer.snapshot().unwrap();
+                assert_eq!((frame.width, frame.height), (w as u32, h as u32));
+                let pixels = shot.pixels();
+                assert_eq!(
+                    frame.pixels[((600 - rect.top) * w + 720 - rect.left) as usize] >> 24,
+                    if self.stage == 2 { 199 } else { 255 }
+                );
+                for (y, row) in frame.pixels.chunks_exact(w as usize).enumerate() {
+                    let start = (rect.top as usize + y) * 2560 + rect.left as usize;
+                    for (pixel, &src) in pixels[start..start + w as usize].iter_mut().zip(row) {
+                        *pixel = (src & 0xffffff) + (255 - (src >> 24)) * 0x010101;
+                    }
+                }
+                if self.stage == 2 {
+                    let (capture, b, scale) = self.toolbar.take().unwrap();
+                    let controls = FindWindowW(null(), windows_sys::w!("Possu Pin Controls"));
+                    assert!(!controls.is_null());
+                    assert_eq!(
+                        WindowFromPoint(POINT {
+                            x: b.r - 30,
+                            y: b.t + 24
+                        }),
+                        controls
+                    );
+                    let mut renderer = Renderer::offscreen(
+                        b.w() as f32 / scale,
+                        b.h() as f32 / scale,
+                        scale,
+                        Color::hex(0),
+                    )
+                    .unwrap();
+                    renderer.set_transparent(true);
+                    assert!(renderer.draw(|f| f.restore(&capture, Color::hex(0).alpha(0.))));
+                    for (y, row) in renderer
+                        .snapshot()
+                        .unwrap()
+                        .pixels
+                        .chunks_exact(b.w() as usize)
+                        .enumerate()
+                    {
+                        let start = (b.t as usize + y) * 2560 + b.l as usize;
+                        for (p, &src) in pixels[start..start + b.w() as usize].iter_mut().zip(row) {
+                            *p = (src & 0xffffff) + (255 - (src >> 24)) * 0x010101;
+                        }
+                    }
+                }
+                if self.stage == 0 {
+                    assert_eq!(pixels[700 * 2560 + 560], possu_core::brand::BRAND);
+                }
+                shot.encode(
+                    std::fs::File::create(format!("../../target/capture-pin-{name}.png")).unwrap(),
+                )
+                .unwrap();
+            }
+            self.stage += 1;
+            self.start = Instant::now();
+            match self.stage {
+                1 => None,
+                2 => Some(Cmd::Enable),
+                3 => Some(Cmd::Restore),
+                _ => Some(Cmd::Close),
+            }
+        }
+    }
+    unsafe {
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
+        let backing = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            windows_sys::w!("STATIC"),
+            null(),
+            WS_POPUP | WS_VISIBLE | 6 | 256,
+            0,
+            0,
+            2560,
+            2048,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!backing.is_null());
+        let mut f = Fixture {
+            backing,
+            start: Instant::now(),
+            stage: 0,
+            shot: Default::default(),
+            toolbar: None,
+            scale: 1.,
+        };
+        pin::run(
+            &vec![0xffffff; 1680 * 1040],
+            area(560, 452, 1680, 1040),
+            &[Display {
+                rect: area(0, 0, 2560, 2048),
+                dpi: 192,
+            }],
+            &mut f,
+            |b| {
+                b.with_any_thread(true);
+            },
+        )
+        .unwrap();
+        assert_eq!(f.stage, 4);
+        DestroyWindow(backing);
+    }
+}
+
+#[test]
+#[ignore = "clicks the pin button in a real editor on an isolated desktop"]
+fn live_toolbar_pin() {
+    use std::{thread, time::Duration};
+    unsafe {
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
+        use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        let seq = GetClipboardSequenceNumber();
+        let mut e = sample();
+        let bar = bars(&e).0;
+        let click = pt(bar.l + 638, bar.t + 20);
+        let sel = e.state.sel;
+        let worker = thread::spawn(move || {
+            let find = |title| {
+                let hwnd = FindWindowW(null(), title);
+                let mut pid = 0;
+                if !hwnd.is_null()
+                    && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                    && pid == std::process::id()
+                    && IsWindowVisible(hwnd) != 0
+                {
+                    Some(hwnd)
+                } else {
+                    None
+                }
+            };
+            let mut sent = false;
+            for _ in 0..150 {
+                thread::sleep(Duration::from_millis(50));
+                if !sent && let Some(hwnd) = find(CAPTURE_TITLE) {
+                    thread::sleep(Duration::from_millis(250));
+                    for m in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                        assert_ne!(
+                            PostMessageW(hwnd, m, 0, ((click.y << 16) | click.x) as isize),
+                            0
+                        );
+                    }
+                    sent = true;
+                }
+                if let Some(hwnd) = find(windows_sys::w!("Possu Pin")) {
+                    let mut results = vec![];
+                    for ms in [180, 3000] {
+                        thread::sleep(Duration::from_millis(ms));
+                        let mut r = RECT::default();
+                        GetWindowRect(hwnd, &mut r);
+                        let hit = WindowFromPoint(POINT {
+                            x: sel.l + 100,
+                            y: sel.t + 100,
+                        });
+                        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        results.push((IsWindowVisible(hwnd), hit == hwnd, r.left, r.top, style));
+                    }
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    assert!(
+                        results.iter().all(|&(v, hit, x, y, style)| v != 0
+                            && hit
+                            && x <= sel.l
+                            && y <= sel.t
+                            && style & WS_EX_TOPMOST as isize != 0
+                            && style & WS_EX_LAYERED as isize != 0),
+                        "{results:?}"
+                    );
+                    return;
+                }
+            }
+            if let Some(hwnd) = find(CAPTURE_TITLE) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+            panic!("editor click sent={sent}, no pin");
+        });
+        let image = edit(&mut e).expect("toolbar pin");
+        assert_eq!((image.w, image.h), (sel.w(), sel.h()));
+        drop(e);
+        pin(image, pt(sel.l, sel.t));
+        worker.join().unwrap();
+        assert_eq!(seq, GetClipboardSequenceNumber());
+    }
+}
+
+#[test]
+#[ignore = "clicks through, restores, and closes from a real independent toolbar"]
+fn live_pin_close() {
+    use std::{thread, time::Duration};
+    unsafe {
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
+        let worker = thread::spawn(|| {
+            let find = |title| {
+                let h = FindWindowW(null(), title);
+                let mut pid = 0;
+                (!h.is_null()
+                    && GetWindowThreadProcessId(h, &mut pid) != 0
+                    && pid == std::process::id()
+                    && IsWindowVisible(h) != 0)
+                    .then_some(h)
+            };
+            let wait = |title| {
+                for _ in 0..100 {
+                    thread::sleep(Duration::from_millis(40));
+                    if let Some(h) = find(title) {
+                        return h;
+                    }
+                }
+                panic!("missing test window");
+            };
+            let pin = wait(windows_sys::w!("Possu Pin"));
+            let click = |h, x, y| {
+                for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                    assert_ne!(PostMessageW(h, msg, 0, ((y << 16) | x) as isize), 0);
+                }
+            };
+            let mut r = RECT::default();
+            GetWindowRect(pin, &mut r);
+            let tag = windows_sys::w!("Possu Pin Controls");
+            for close in [false, true] {
+                click(pin, 640 - 75 - r.left + i32::from(close), 300 - 17 - r.top);
+                let toolbar = wait(tag);
+                let mut b = RECT::default();
+                GetWindowRect(toolbar, &mut b);
+                assert_eq!(WindowFromPoint(POINT { x: 625, y: 283 }), toolbar);
+                assert_ne!(WindowFromPoint(POINT { x: 450, y: 330 }), pin);
+                click(toolbar, if close { b.right - b.left - 15 } else { 72 }, 12);
+                for _ in 0..80 {
+                    thread::sleep(Duration::from_millis(40));
+                    if find(tag).is_none() {
+                        break;
+                    }
+                }
+                assert!(find(tag).is_none());
+                if !close {
+                    assert_eq!(WindowFromPoint(POINT { x: 450, y: 330 }), pin);
+                    thread::sleep(Duration::from_millis(150));
+                }
+            }
+        });
+        use possu_capture::pin::{self, Action as Cmd, Controls};
+        struct Test(std::time::Instant);
+        impl Controls for Test {
+            fn focus(&mut self, _: bool) {}
+            fn matches(&self, _: KeyCode, _: possu_capture::overlay::ModifiersState) -> bool {
+                false
+            }
+            fn menu(&self) -> Option<Cmd> {
+                None
+            }
+            fn through(&mut self, _: bool) -> bool {
+                true
+            }
+            fn warning(&self, r: &str) {
+                panic!("{r}")
+            }
+            fn poll(&mut self) -> Option<Cmd> {
+                (self.0.elapsed() > Duration::from_secs(14)).then_some(Cmd::Close)
+            }
+        }
+        let mut test = Test(std::time::Instant::now());
+        pin::run(
+            &vec![0x123456; 320 * 200],
+            area(320, 300, 320, 200),
+            &[Display {
+                rect: area(0, 0, 1200, 900),
+                dpi: 96,
+            }],
+            &mut test,
+            session::configure_loop,
+        )
+        .unwrap();
+        worker.join().unwrap();
+        assert!(
+            test.0.elapsed() < Duration::from_secs(14),
+            "pin did not close on click"
+        );
+    }
+}
+
+#[test]
+fn second_capture_activates_then_releases() {
+    use cpui_desktop::{Acquired, SingleInstance};
+    let id = format!("com.possu.capture.test.{}", std::process::id());
+    let acquire = || SingleInstance::acquire_with(&id, ["--activate"]).unwrap();
+    for _ in 0..2 {
+        let Acquired::Held(owner) = acquire() else {
+            panic!("stale capture owner")
+        };
+        assert!(matches!(acquire(), Acquired::Forwarded));
+        for n in 0..100 {
+            if owner.activations().next().is_some() {
+                break;
+            }
+            assert!(n < 99, "activation was not forwarded");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

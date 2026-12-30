@@ -1,0 +1,10 @@
+{"events":[
+{"type":"key","name":"Ctrl-C"},
+{"type":"check-transform","active":false,"text":"1024MB","copied":"1 GB"},
+{"type":"key","name":"Tab"},
+{"type":"key","name":"Ctrl-C"},
+{"type":"check-transform","active":false,"text":"1024MB","copied":"1.024 GB"},
+{"type":"key","name":"Tab"},
+{"type":"key","name":"Enter"},
+{"type":"check-transform","active":false,"text":"1024MB","copied":"1 GB"}
+]}

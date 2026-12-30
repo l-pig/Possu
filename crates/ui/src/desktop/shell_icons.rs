@@ -1,8 +1,49 @@
-//! Resolve just the current result page on a dedicated Windows Shell worker.
+//! Resolve just the current result page on a dedicated icon worker.
 use super::AppHandle;
 use super::{Entry, Kind};
 use cpui::Bitmap as Pixels;
-use possu_platform::icons::{Key, SIDE, load};
+use possu_core::shell::{ICON_SIDE as SIDE, IconKey as Key};
+fn local_icon(path: &std::path::Path, index: i32) -> Option<Vec<u8>> {
+    let ext = path.extension()?;
+    let file = possu_platform::metadata::open_program(path)?;
+    if ext.eq_ignore_ascii_case("ico") && index == 0 {
+        crate::executable_icon::standalone(file)
+    } else if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll") {
+        crate::executable_icon::indexed(file, index)
+    } else {
+        None
+    }
+}
+fn load(key: &Key) -> Option<Vec<u8>> {
+    if let Key::App(path) = key {
+        // Stay on local, available files. Shell shortcuts may override the target icon.
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            && let Some(file) = possu_platform::metadata::open_program(path)
+            && let Some(rgba) = crate::executable_icon::load(file)
+        {
+            return Some(rgba);
+        }
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+            && possu_platform::metadata::open_local(path).is_some()
+            && let Some((target, index)) = possu_core::shell::icon_location(path)
+            && let Some(rgba) = local_icon(&target, index)
+        {
+            return Some(rgba);
+        }
+    }
+    #[cfg(feature = "native-extras")]
+    {
+        possu_platform::icons::load(key)
+    }
+    #[cfg(not(feature = "native-extras"))]
+    {
+        None
+    }
+}
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -15,6 +56,10 @@ use std::{
 const LIMIT: usize = 96;
 
 fn icon_key(e: &Entry) -> Key {
+    // Shell shortcut icons are path-specific, even for folders and documents.
+    if e.is_shortcut() {
+        return Key::App(e.path.clone());
+    }
     match e.kind {
         Kind::Folder => Key::Folder,
         Kind::App => Key::App(e.path.clone()),
@@ -59,10 +104,9 @@ impl Cache {
             let spawned = std::thread::Builder::new()
                 .name("possu-icons".into())
                 .spawn(move || {
-                    let _com = super::links::Apartment::init();
                     // An unassociated type often gets the same blank document
                     // as an extensionless file. Keep the type label in that case.
-                    let generic = load(&Key::File(OsString::new()));
+                    let generic = std::cell::OnceCell::new();
                     while rx.recv().is_ok() {
                         let (version, keys) = std::mem::take(&mut *pending.lock().unwrap());
                         for key in keys {
@@ -70,7 +114,11 @@ impl Cache {
                                 break;
                             }
                             let mut rgba = load(&key);
-                            if matches!(&key, Key::File(ext) if !ext.is_empty()) && rgba == generic
+                            if matches!(&key, Key::File(ext) if !ext.is_empty())
+                                && rgba.as_ref()
+                                    == generic
+                                        .get_or_init(|| load(&Key::File(OsString::new())))
+                                        .as_ref()
                             {
                                 rgba = None;
                             }

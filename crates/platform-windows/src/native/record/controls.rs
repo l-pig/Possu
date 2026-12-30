@@ -1,149 +1,158 @@
 use super::*;
-use possu_capture::raster;
-use possu_core::brand::{BRAND, CAPTURE_FOCUS};
+use possu_capture::{raster, window::controls_position};
+use possu_core::brand::BRAND;
 
-fn position(a: Area, s: Area, d: impl Fn(i32) -> i32) -> (Area, bool) {
-    let (w, h, gap) = (d(452), d(32), d(8));
-    let x = (a.l + (a.w() - w) / 2).clamp(s.l, (s.r - w).max(s.l));
-    let y = (a.t + (a.h() - h) / 2).clamp(s.t, (s.b - h).max(s.t));
-    let (x, y, overlap) = if a.t - s.t >= d(48) {
-        (x, a.t - gap - h, false)
-    } else if s.b - a.b >= gap + h {
-        (x, a.b + gap, false)
-    } else if s.r - a.r >= w + gap {
-        (a.r + gap, y, false)
-    } else if a.l - s.l >= w + gap {
-        (a.l - gap - w, y, false)
-    } else {
-        (x, s.t + gap, true)
-    };
-    (area(x, y, w, h), overlap)
+enum Border {
+    Editor(Box<ToolWindow>, [Area; 4]),
+    Strips(Box<[ToolWindow; 4]>),
 }
-
-unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => 1,
-        WM_PAINT => {
-            let mut paint = PAINTSTRUCT::default();
-            let dc = BeginPaint(hwnd, &mut paint);
-            let brush = CreateSolidBrush(CAPTURE_FOCUS.swap_bytes() >> 8);
-            FillRect(dc, &paint.rcPaint, brush);
-            DeleteObject(brush);
-            EndPaint(hwnd, &paint);
-            0
+impl Border {
+    fn windows(&self) -> &[ToolWindow] {
+        match self {
+            Self::Editor(owner, _) => std::slice::from_ref(owner.as_ref()),
+            Self::Strips(windows) => windows.as_ref(),
         }
-        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+    fn paint(&self, alpha: u8) -> bool {
+        let damage: &[Area] = match self {
+            Self::Editor(_, strips) => strips,
+            Self::Strips(_) => &[],
+        };
+        self.windows().iter().all(|window| {
+            backend::border_opacity(window, alpha)
+                && window.fill_border(possu_core::brand::CAPTURE_FOCUS, damage)
+        })
     }
 }
-
 pub(super) struct Controls {
-    pub hwnd: HWND,
-    border: HWND,
+    pub window: ToolWindow,
+    border: Border,
+    exclude_bar: bool,
+    exclude_edges: [bool; 4],
     frame: Surface,
     buttons: [Area; 3],
     size: (i32, i32),
     dpi: i32,
     last: Option<(u64, bool)>,
 }
-impl Drop for Controls {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.hwnd.is_null() {
-                KillTimer(self.hwnd, TIMER);
-                DestroyWindow(self.hwnd);
-            }
-            if !self.border.is_null() {
-                DestroyWindow(self.border);
-            }
-        }
-    }
-}
-
 impl Controls {
-    pub unsafe fn new(e: &Editor) -> Result<Self, String> {
+    pub fn new(e: &Editor, owner: Option<ToolWindow>) -> Result<Self, String> {
         let a = e.state.sel;
         let d = |v| e.state.px(v);
-        let (bar, overlap) = position(a, e.monitor(), d);
-        let instance = GetModuleHandleW(null());
-        let class = windows_sys::w!("PossuRecordControls");
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(procedure),
-            hInstance: instance,
-            lpszClassName: class,
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            ..Default::default()
-        });
-        let make = |r: Area, flags| {
-            CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | flags,
-                class,
-                windows_sys::w!("Possu 录屏"),
-                WS_POPUP,
-                e.origin.x + r.l,
-                e.origin.y + r.t,
-                r.w(),
-                r.h(),
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            )
+        let (bar, overlap) = controls_position(a, e.monitor(), d);
+        let make = |role, r: Area| {
+            create(role, area(e.origin.x + r.l, e.origin.y + r.t, r.w(), r.h()))
+                .ok_or("无法创建录屏控制条。")
         };
         let edge = d(2).max(1);
-        let outer = area(a.l - edge, a.t - edge, a.w() + edge * 2, a.h() + edge * 2);
-        let controls = Self {
-            frame: Surface::new(bar.w(), bar.h()).ok_or("无法分配录屏控制条。")?,
-            hwnd: make(bar, 0),
-            border: make(outer, WS_EX_TRANSPARENT | WS_EX_NOACTIVATE),
+        let screen = e
+            .monitors
+            .iter()
+            .map(|m| m.rect)
+            .find(|m| m.l <= a.l && m.t <= a.t && m.r >= a.r && m.b >= a.b)
+            .unwrap_or(e.state.bounds);
+        let [top, bottom, left, right] = possu_capture::window::border_strips(a, screen, edge);
+        let overlaps = |r: Area| r.l < a.r && r.r > a.l && r.t < a.b && r.b > a.t;
+        let window = make(Role::Controls, bar)?;
+        let strips = [top, bottom, left, right];
+        let border = if let Some(owner) = owner {
+            let outer = Area {
+                l: top.l,
+                t: top.t,
+                r: bottom.r,
+                b: bottom.b,
+            };
+            let inner = Area {
+                l: left.r,
+                t: top.b,
+                r: right.l,
+                b: bottom.t,
+            };
+            // Reuse the visible editor: opening new windows here would animate
+            // all four edges independently after a blank desktop frame.
+            if backend::clip_window(&owner, outer, inner, None).is_err() {
+                return Err("无法显示录屏边框。".into());
+            }
+            let owner = owner.into_border(&window).ok_or("无法初始化录屏边框。")?;
+            Border::Editor(Box::new(owner), strips)
+        } else {
+            // Re-record from history has no editor surface to inherit.
+            let make_strip = |r| make(Role::Border, r);
+            Border::Strips(Box::new([
+                make_strip(top)?,
+                make_strip(bottom)?,
+                make_strip(left)?,
+                make_strip(right)?,
+            ]))
+        };
+        Ok(Self {
+            frame: Surface::software(bar.w(), bar.h()).ok_or("无法分配录屏控制条。")?,
+            window,
+            border,
+            exclude_bar: overlap,
+            exclude_edges: strips.map(overlaps),
             buttons: [(170, 82), (260, 108), (376, 66)].map(|(x, w)| area(d(x), d(4), d(w), d(24))),
             size: (a.w(), a.h()),
             dpi: e.state.dpi,
             last: None,
-        };
-        if controls.hwnd.is_null() || controls.border.is_null() {
-            return Err("无法创建录屏控制条。".into());
+        })
+    }
+    fn overlapping_windows(&self) -> impl Iterator<Item = &ToolWindow> {
+        let edges = self.border.windows();
+        self.exclude_bar.then_some(&self.window).into_iter().chain(
+            edges.iter().enumerate().filter_map(|(i, window)| {
+                let overlap = if edges.len() == 1 {
+                    self.exclude_edges.contains(&true)
+                } else {
+                    self.exclude_edges[i]
+                };
+                overlap.then_some(window)
+            }),
+        )
+    }
+    pub fn show(&mut self) -> Result<(), String> {
+        // Protect before showing: the compositor can otherwise retain an
+        // unprotected first frame even when the subsequent query succeeds.
+        for window in self.overlapping_windows() {
+            window.window().set_content_protected(true);
         }
-        let ring = CreateRectRgn(0, 0, outer.w(), outer.h());
-        let hole = CreateRectRgn(edge, edge, edge + a.w(), edge + a.h());
-        let valid =
-            !ring.is_null() && !hole.is_null() && CombineRgn(ring, ring, hole, RGN_DIFF) > 0;
-        DeleteObject(hole);
-        if !valid || SetWindowRgn(controls.border, ring, 0) == 0 {
-            DeleteObject(ring);
-            return Err("无法创建录屏边框。".into());
+        if let Border::Strips(windows) = &self.border {
+            for strip in windows.iter() {
+                strip.show();
+            }
         }
-        let clip = CreateRoundRectRgn(0, 0, bar.w() + 1, bar.h() + 1, d(16), d(16));
-        if SetWindowRgn(controls.hwnd, clip, 0) == 0 {
-            DeleteObject(clip);
-        }
-        if SetLayeredWindowAttributes(controls.hwnd, 0, 235, LWA_ALPHA) == 0
-            || SetLayeredWindowAttributes(controls.border, 0, 255, LWA_ALPHA) == 0
-        {
+        self.window.show();
+        if !backend::style_controls(&self.window, 235) || !self.border.paint(255) {
             return Err("无法显示录屏控件。".into());
         }
-        if overlap && SetWindowDisplayAffinity(controls.hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
-            return Err("无法从画面排除控制条，请在选区外预留控制条空间。".into());
+        if !self
+            .overlapping_windows()
+            .all(backend::excluded_from_capture)
+        {
+            return Err("无法从画面排除录屏控件，请在选区外预留控制条和边框空间。".into());
         }
-        Ok(controls)
-    }
-    pub unsafe fn show(&mut self) {
-        ShowWindow(self.border, SW_SHOWNOACTIVATE);
-        ShowWindow(self.hwnd, SW_SHOW);
-        SetForegroundWindow(self.hwnd);
         self.update(Duration::ZERO, false);
+        Ok(())
     }
-    pub fn key(&self, p: Point) -> u16 {
+    pub fn key(&self, p: Point) -> Option<Key> {
         self.buttons
             .iter()
             .position(|a| a.contains(p))
-            .map_or(0, |i| [VK_SPACE, VK_RETURN, VK_ESCAPE][i])
+            .map(|i| [Key::Space, Key::Enter, Key::Escape][i])
     }
-    pub unsafe fn present(&self) {
-        present(self.hwnd, &self.frame, self.frame.w, self.frame.h);
+    pub fn present(&self) {
+        self.window
+            .present(self.frame.rgb(), (self.frame.w, self.frame.h));
     }
-    pub unsafe fn update(&mut self, time: Duration, paused: bool) {
+    pub fn update(&mut self, time: Duration, paused: bool) {
         let tick = (time.as_millis() / 80) as u64;
+        // The system may paint a non-client frame on deactivation without
+        // a focus or redraw event. The recording clock is frozen while paused,
+        // so re-present the small cached toolbar without re-rendering it.
         if self.last == Some((tick, paused)) {
+            if paused && !self.window.window().has_focus() {
+                self.present();
+            }
             return;
         }
         self.last = Some((tick, paused));
@@ -153,7 +162,9 @@ impl Controls {
         } else {
             0.78 + 0.22 * (time.as_secs_f32() * 4.).cos()
         };
-        SetLayeredWindowAttributes(self.border, 0, (pulse * 255.) as u8, LWA_ALPHA);
+        if tick != 0 || paused {
+            self.border.paint((pulse * 255.) as u8);
+        }
         let f = &mut self.frame;
         f.pixels().fill(0x1e293b);
         let dot = if paused { 0xf59e0b } else { BRAND };
@@ -200,6 +211,8 @@ impl Controls {
             raster::rounded(f, button, d(5), border, d(1), bg);
             draw::label(f, button, text, d(11), fg);
         }
+        let width = f.w as usize;
+        possu_capture::window::mask_corners(f.pixels(), width, d(8) as usize, 0xffffff);
         self.present();
     }
 }
@@ -208,62 +221,115 @@ impl Controls {
 mod tests {
     use super::*;
     #[test]
-    fn avoids_selection_when_space_is_available() {
-        let screen = area(0, 0, 1280, 900);
-        for a in [
-            area(30, 80, 800, 600),
-            area(40, 0, 1024, 700),
-            area(0, 0, 600, 900),
-            area(700, 0, 580, 900),
-        ] {
-            let (r, overlap) = position(a, screen, |v| v);
-            assert!(!overlap && (r.r <= a.l || r.l >= a.r || r.b <= a.t || r.t >= a.b));
-        }
-        assert!(position(screen, screen, |v| v).1);
-    }
-
-    #[test]
     #[ignore = "captures the native recording controls"]
     fn stitch_record() {
         unsafe {
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            possu_capture::overlay::initialize(session::configure_loop).unwrap();
             let mut e = crate::native::tests::sample();
-            let hwnd = window(&mut e).unwrap();
+            let hwnd_owner = window(&mut e).unwrap();
+            let hwnd = hwnd_owner.raw();
             let toolbar = bars(&e).0;
             e.motion(pt(toolbar.l + 509, toolbar.t + 20));
             assert!(e.render(true));
-            present(hwnd, &e.frame, e.frame.w, e.frame.h);
-            let mut shot = Surface::new(e.frame.w, e.frame.h).unwrap();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, e.frame.dc as isize);
-            assert_ne!(
-                SendMessageW(hwnd, WM_PRINTCLIENT, shot.dc as usize, PRF_CLIENT as isize),
-                0
-            );
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            hwnd_owner.present(e.frame.rgb(), (e.frame.w, e.frame.h));
+            let mut shot = backend::snapshot(hwnd, e.frame.w, e.frame.h);
             shot.encode(
                 std::fs::File::create("../../target/capture-record-button-client.png").unwrap(),
             )
             .unwrap();
-            let mut bar = Controls::new(&e).unwrap();
-            bar.show();
-            assert_eq!(bar.key(pt(210, 16)), VK_SPACE);
-            assert_eq!(bar.key(pt(300, 16)), VK_RETURN);
-            assert_eq!(bar.key(pt(402, 16)), VK_ESCAPE);
+            let mut bar = Controls::new(&e, None).unwrap();
+            bar.show().unwrap();
+            let mut alpha = 0;
+            assert_ne!(
+                GetLayeredWindowAttributes(bar.window.raw(), null_mut(), &mut alpha, null_mut()),
+                0
+            );
+            assert_eq!(alpha, 235);
+            for strip in bar.border.windows() {
+                assert!(
+                    strip.window().inner_size().width == 2
+                        || strip.window().inner_size().height == 2
+                );
+            }
+            assert_eq!(bar.key(pt(210, 16)), Some(Key::Space));
+            assert_eq!(bar.key(pt(300, 16)), Some(Key::Enter));
+            assert_eq!(bar.key(pt(402, 16)), Some(Key::Escape));
             for (paused, name) in [(false, "active"), (true, "paused")] {
                 bar.update(Duration::from_secs(14), paused);
                 let mut shot = Surface::new(bar.frame.w, bar.frame.h).unwrap();
-                let dc = GetDC(bar.hwnd);
-                assert_ne!(BitBlt(shot.dc, 0, 0, shot.w, shot.h, dc, 0, 0, SRCCOPY), 0);
+                let dc = GetDC(bar.window.raw());
+                assert_ne!(
+                    BitBlt(shot.dc(), 0, 0, shot.w, shot.h, dc, 0, 0, SRCCOPY),
+                    0
+                );
                 GdiFlush();
-                ReleaseDC(bar.hwnd, dc);
+                ReleaseDC(bar.window.raw(), dc);
                 shot.encode(
                     std::fs::File::create(format!("../../target/capture-record-{name}-client.png"))
                         .unwrap(),
                 )
                 .unwrap();
             }
+            // Transfer activation without touching the user's mouse. While
+            // paused the timer does not redraw the toolbar to hide a caption.
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                GetActiveWindow, SetActiveWindow, SetFocus,
+            };
+            let controls = bar.window.raw();
+            let _timer = bar.window.timer(TIMER, 80);
+            for (paused, name) in [(true, "paused"), (false, "active")] {
+                SetActiveWindow(controls);
+                SetFocus(controls);
+                assert_eq!(GetActiveWindow(), controls);
+                bar.update(
+                    Duration::from_millis(if paused { 14000 } else { 13900 }),
+                    paused,
+                );
+                SetActiveWindow(hwnd);
+                SetFocus(hwnd);
+                assert_eq!(GetActiveWindow(), hwnd);
+                loop {
+                    match bar.window.event().unwrap() {
+                        Event::Timer(TIMER) => break,
+                        Event::Paint => bar.present(),
+                        _ => {}
+                    }
+                }
+                bar.update(Duration::from_secs(14), paused);
+                let mut shot = Surface::new(bar.frame.w, bar.frame.h).unwrap();
+                let dc = GetWindowDC(controls);
+                assert_ne!(
+                    BitBlt(shot.dc(), 0, 0, shot.w, shot.h, dc, 0, 0, SRCCOPY),
+                    0
+                );
+                GdiFlush();
+                ReleaseDC(controls, dc);
+                shot.encode(
+                    std::fs::File::create(format!(
+                        "../../target/capture-record-{name}-inactive.png"
+                    ))
+                    .unwrap(),
+                )
+                .unwrap();
+                for y in 0..bar.frame.h as usize {
+                    let w = bar.frame.w as usize;
+                    let row = y * w + 16..(y + 1) * w - 16;
+                    assert!(
+                        shot.rgb()[row.clone()]
+                            .iter()
+                            .zip(&bar.frame.rgb()[row])
+                            .all(|(a, b)| (a ^ b) & 0xffffff == 0),
+                        "native caption at row {y}"
+                    );
+                }
+                assert_eq!(
+                    GetWindowLongPtrW(controls, GWL_STYLE) as u32
+                        & (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX),
+                    0
+                );
+            }
             drop(bar);
-            DestroyWindow(hwnd);
+            drop(hwnd_owner);
         }
     }
 }

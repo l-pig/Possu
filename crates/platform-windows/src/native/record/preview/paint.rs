@@ -38,7 +38,7 @@ fn date(p: &Path) -> String {
 }
 
 impl Panel {
-    pub(super) unsafe fn paint(&self, f: &mut Surface) {
+    pub(super) fn paint(&self, f: &mut Surface) {
         f.pixels().fill(0xf8fafc);
         box_at(f, area(0, 0, 960, 44), 0, 0xf1f5f9, LINE);
         label(f, area(8, 0, 168, 44), "录屏历史与预览", 15, INK);
@@ -91,21 +91,16 @@ impl Panel {
                 (v.frame.w as f64 * scale).round() as i32,
                 (v.frame.h as f64 * scale).round() as i32,
             );
-            SetStretchBltMode(f.dc, HALFTONE);
-            StretchBlt(
-                f.dc,
-                VIEW.l + (VIEW.w() - w) / 2,
-                VIEW.t + (VIEW.h() - h) / 2,
-                w,
-                h,
-                v.frame.dc,
-                0,
-                0,
-                v.frame.w,
-                v.frame.h,
-                SRCCOPY,
+            v.frame.scale_into(
+                f,
+                area(
+                    VIEW.l + (VIEW.w() - w) / 2,
+                    VIEW.t + (VIEW.h() - h) / 2,
+                    w.max(1),
+                    h.max(1),
+                ),
+                VIEW,
             );
-            GdiFlush();
             label(
                 f,
                 area(256, 438, 220, 24),

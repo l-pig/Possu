@@ -8,14 +8,15 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+possu-clipboard = { path = "crates/clipboard" }
 possu-core = { path = "crates/core" }
 possu-platform = { path = "crates/platform" }
-possu-platform-windows = { path = "crates/platform-windows" }
+possu-platform-windows = { path = "crates/platform-windows", default-features = false }
 
 possu-capture = { path = "crates/capture" }
 possu-files = { path = "crates/files" }
 possu-preview = { path = "crates/preview" }
-possu-search = { path = "crates/search" }
+possu-search = { path = "crates/search", default-features = false }
 
 [package]
 name = "possu"
@@ -24,13 +25,30 @@ edition.workspace = true
 publish = false
 
 [target.'cfg(windows)'.dependencies]
-possu-platform = { workspace = true, features = ["capture"] }
-possu-ui = { path = "crates/ui" }
+possu-search.workspace = true
+possu-preview.workspace = true
+
+possu-core = { workspace = true, optional = true }
+possu-platform = { workspace = true, features = ["desktop-core"], optional = true }
+possu-ui = { path = "crates/ui", optional = true }
 
 [features]
-visual-test = ["possu-ui/visual-test"]
+distribution = ["native-index", "screen-tools", "possu-core/distribution"]
+default = ["desktop","screen-tools","native-index"]
+index-service = ["native-index","possu-platform/index-service"]
+native-index = ["desktop-core","possu-platform/native-index","possu-ui/native-index"]
+screen-core = ["desktop-core","possu-platform/capture","possu-ui/screen-tools"]
+screen-tools = ["desktop","screen-core"]
+desktop = ["desktop-core", "possu-ui/native-extras"]
+desktop-core = ["dep:possu-ui", "dep:possu-core", "dep:possu-platform"]
+visual-test = ["screen-tools","visual-core","possu-platform/visual-test"]
+visual-core = ["desktop-core","possu-ui/visual-test"]
 
 [[example]]
 name = "possu-visual"
 path = "src/visual.rs"
-required-features = ["visual-test"]
+required-features = ["visual-core"]
+
+[profile.release]
+debug = 0
+strip = "symbols"

@@ -1,0 +1,16 @@
+{"events":[
+ {"type":"key","name":"Esc"},
+ {"type":"type","text":"tx:2023-11-15T06:13:20.123+08:00 ts"},
+ {"type":"key","name":"Tab"},
+ {"type":"check-transform","active":true,"text":"2023-11-15T06:13:20.123+08:00 ts","result":"1700000000","copied":"1700000000"},
+ {"type":"key","name":"Right"},
+ {"type":"key","name":"Tab"},
+ {"type":"check-transform","active":true,"text":"2023-11-15T06:13:20.123+08:00 ts","result":"1700000000","copied":"1700000000123"},
+ {"type":"tap","key":"copy-seconds"},
+ {"type":"check-transform","active":true,"text":"2023-11-15T06:13:20.123+08:00 ts","result":"1700000000","copied":"1700000000"},
+ {"type":"tap","key":"copy-millis"},
+ {"type":"check-transform","active":true,"text":"2023-11-15T06:13:20.123+08:00 ts","result":"1700000000","copied":"1700000000123"},
+ {"type":"key","name":"Left"},
+ {"type":"key","name":"Enter"},
+ {"type":"check-transform","active":false,"text":"","copied":"1700000000"}
+]}

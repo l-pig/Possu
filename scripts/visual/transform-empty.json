@@ -1,0 +1,10 @@
+{"events":[
+ {"type":"check-transform","active":true,"text":"","result":""},
+ {"type":"tap","x":31,"y":290},
+ {"type":"check-transform","active":true,"text":"","result":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+ {"type":"type","text":"a b"},
+ {"type":"tap","x":31,"y":190},
+ {"type":"check-transform","active":true,"text":"a b","result":"YSBi"},
+ {"type":"key","name":"Down"},
+ {"type":"check-transform","active":true,"text":"a b","result":"a%20b"}
+]}

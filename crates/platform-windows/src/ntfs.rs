@@ -17,7 +17,14 @@ pub use windows_sys::Win32::{
     },
 };
 /// Only synchronous handles opened by this module may reach DeviceIoControl.
-pub struct VolumeFile(fs::File);
+pub struct VolumeFile(Backend);
+pub mod helper;
+#[cfg(feature = "index-service")]
+pub mod service;
+enum Backend {
+    Local(fs::File),
+    Reader(std::sync::Mutex<helper::Reader>),
+}
 
 pub struct Journal {
     pub id: u64,
@@ -29,11 +36,14 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 fn control<T>(file: &VolumeFile, code: u32, input: &T, out: &mut [u8]) -> io::Result<usize> {
+    let Backend::Local(handle) = &file.0 else {
+        return Err(invalid());
+    };
     let mut n = 0;
     // Synchronous IO. Input is a Win32 V0 struct (or zero bytes for QUERY).
     let ok = unsafe {
         DeviceIoControl(
-            file.0.as_raw_handle(),
+            handle.as_raw_handle(),
             code,
             if size_of::<T>() == 0 {
                 std::ptr::null()
@@ -54,7 +64,10 @@ fn control<T>(file: &VolumeFile, code: u32, input: &T, out: &mut [u8]) -> io::Re
 }
 pub fn journal(file: &VolumeFile) -> io::Result<Journal> {
     let mut buf = [0u8; 128];
-    let n = control(file, FSCTL_QUERY_USN_JOURNAL, &(), &mut buf)?;
+    let n = match &file.0 {
+        Backend::Reader(r) => helper::request(r, 0, 0, 0, &mut buf)?,
+        Backend::Local(_) => control(file, FSCTL_QUERY_USN_JOURNAL, &(), &mut buf)?,
+    };
     parse_journal(&buf[..n])
 }
 
@@ -98,6 +111,19 @@ pub fn directory_id(path: &Path) -> io::Result<u64> {
 }
 
 pub fn open_volume(path: &Path) -> io::Result<(VolumeFile, bool, u32)> {
+    if helper::enabled() {
+        if path.as_os_str().encode_wide().count() != 3 {
+            return Err(invalid());
+        }
+        return helper::spawn(path);
+    }
+    #[cfg(feature = "index-service")]
+    if let Ok(volume) = service::connect(path) {
+        return Ok(volume);
+    }
+    open_local(path)
+}
+fn open_local(path: &Path) -> io::Result<(VolumeFile, bool, u32)> {
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     if wide.len() != 4 || !matches!(wide[0],65..=90|97..=122) || wide[1] != 58 || wide[2] != 92 {
         return Err(invalid());
@@ -126,9 +152,12 @@ pub fn open_volume(path: &Path) -> io::Result<(VolumeFile, bool, u32)> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => (open_directory(path)?, true),
         Err(e) => return Err(e),
     };
-    Ok((VolumeFile(file), unprivileged, serial))
+    Ok((VolumeFile(Backend::Local(file)), unprivileged, serial))
 }
 pub fn enumerate(file: &VolumeFile, cursor: u64, out: &mut [u8]) -> io::Result<Option<usize>> {
+    if let Backend::Reader(r) = &file.0 {
+        return helper::request(r, 1, cursor, 0, out).map(|n| (n != 0).then_some(n));
+    }
     let req = MFT_ENUM_DATA_V0 {
         StartFileReferenceNumber: cursor,
         LowUsn: 0,
@@ -146,6 +175,9 @@ pub fn changes(
     id: u64,
     out: &mut [u8],
 ) -> io::Result<usize> {
+    if let Backend::Reader(r) = &file.0 {
+        return helper::request(r, 2, start as u64, id, out);
+    }
     let req = READ_USN_JOURNAL_DATA_V0 {
         StartUsn: start,
         ReasonMask: u32::MAX,
@@ -158,6 +190,15 @@ pub fn changes(
         FSCTL_READ_USN_JOURNAL
     };
     control(file, code, &req, out)
+}
+
+// Preserve unpaired surrogates in both journal records and cached filenames.
+pub fn name_from_units(units: &[u16]) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(units)
+}
+pub fn name_units(name: &std::ffi::OsStr) -> impl Iterator<Item = u16> + '_ {
+    name.encode_wide()
 }
 
 #[cfg(test)]

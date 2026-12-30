@@ -1,123 +1,50 @@
-use std::{ffi::OsString, os::windows::ffi::OsStrExt, path::PathBuf, ptr::null_mut};
-use windows_sys::Win32::{
-    Graphics::Gdi::*,
-    Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
-    UI::{Shell::*, WindowsAndMessaging::*},
-};
+//! Only the fallback for images not embedded in a local executable or shortcut.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+pub use possu_core::shell::{ICON_SIDE as SIDE, IconKey as Key};
+use std::path::{Path, PathBuf};
 
-pub const SIDE: u32 = 32;
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub enum Key {
-    App(PathBuf),
-    File(OsString),
-    Folder,
-}
-pub fn load(key: &Key) -> Option<Vec<u8>> {
-    // Only actual programs and shortcuts need a path lookup. Asking by
-    // attributes avoids opening user documents or traversing folders.
-    let (path, attrs, extra) = match key {
-        Key::Folder => (
-            OsString::from("folder"),
-            FILE_ATTRIBUTE_DIRECTORY,
-            SHGFI_USEFILEATTRIBUTES,
-        ),
-        Key::File(ext) => {
-            let mut name = OsString::from("file");
-            if !ext.is_empty() {
-                name.push(".");
-                name.push(ext);
-            }
-            (name, FILE_ATTRIBUTE_NORMAL, SHGFI_USEFILEATTRIBUTES)
-        }
-        Key::App(path) => (path.as_os_str().to_owned(), 0, 0),
-    };
-    let wide: Vec<_> = path.encode_wide().chain([0]).collect();
-    let mut info = SHFILEINFOW::default();
-    // SAFETY: the path is terminated and info is writable for the declared size.
-    let ok = unsafe {
-        SHGetFileInfoW(
-            wide.as_ptr(),
-            attrs,
-            &mut info,
-            std::mem::size_of_val(&info) as u32,
-            SHGFI_ICON | SHGFI_LARGEICON | extra,
-        )
-    };
-    if ok == 0 || info.hIcon.is_null() {
+fn pixels(path: &Path) -> Option<Vec<u8>> {
+    let icon = file_icon_provider::get_file_icon(path, SIDE as u16).ok()?;
+    if (icon.width, icon.height) != (SIDE, SIDE) {
         return None;
     }
-    let rgba = raster(info.hIcon);
-    // SHGFI_ICON transfers ownership to us.
-    unsafe {
-        DestroyIcon(info.hIcon);
-    }
-    rgba
+    possu_core::shell::straight_icon(icon.pixels)
 }
-
-fn raster(icon: HICON) -> Option<Vec<u8>> {
-    let side = SIDE as i32;
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: side,
-            biHeight: -side,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    // Draw on both black and white to recover straight alpha for both old
-    // mask-based icons and modern 32-bit icons. Each DIB scanline is aligned.
-    let mut bits = null_mut();
-    // SAFETY: the DC and top-down DIB are worker-local. Flush GDI before
-    // reading the buffer, then unselect the bitmap before releasing handles.
-    unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return None;
-        }
-        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        if bitmap.is_null() {
-            DeleteDC(dc);
-            return None;
-        }
-        let old = SelectObject(dc, bitmap);
-        let result = if old.is_null() || bits.is_null() {
-            None
-        } else {
-            let len = (SIDE * SIDE * 4) as usize;
-            let ptr = bits.cast::<u8>();
-            let draw = |bg: u8| {
-                ptr.write_bytes(bg, len);
-                DrawIconEx(dc, 0, 0, icon, side, side, 0, null_mut(), DI_NORMAL) != 0
-                    && GdiFlush() != 0
-            };
-            if draw(0) {
-                let rgba = std::slice::from_raw_parts(ptr, len).to_vec();
-                if draw(255) {
-                    let white = std::slice::from_raw_parts(ptr, len);
-                    possu_core::shell::icon_rgba(rgba, white)
-                } else {
-                    None
+pub fn load(key: &Key) -> Option<Vec<u8>> {
+    if let Key::App(path) = key {
+        return pixels(path);
+    }
+    // This provider needs an existing path. Never give it the user's document
+    // or directory. Only create an empty file on a cache miss for an extension.
+    let dir = tempfile::tempdir().ok()?;
+    match key {
+        Key::Folder => pixels(dir.path()),
+        Key::File(ext) => {
+            let mut name = PathBuf::from("file");
+            if !ext.is_empty() {
+                let text = ext.to_str()?;
+                if text.contains(['/', '\\', ':', '\0']) || text.ends_with(['.', ' ']) {
+                    return None;
                 }
-            } else {
-                None
+                name.set_extension(ext);
             }
-        };
-        if !old.is_null() {
-            SelectObject(dc, old);
+            let path = dir.path().join(name);
+            std::fs::File::create_new(&path).ok()?;
+            pixels(&path)
         }
-        DeleteObject(bitmap);
-        DeleteDC(dc);
-        result
+        Key::App(_) => unreachable!(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extensions_are_not_paths() {
+        for ext in [r"..\folder\item", "../file", "file:stream", "abc.", "abc "] {
+            assert!(load(&Key::File(ext.into())).is_none());
+        }
+    }
     #[test]
     fn shortcut_icon() {
         use windows::{
@@ -127,7 +54,7 @@ mod tests {
             },
             core::{HSTRING, Interface},
         };
-        let _com = crate::links::Apartment::init().unwrap();
+        let _com = lnks::com::Session::new(lnks::com::Type::Mta).unwrap();
         let path = std::env::temp_dir().join(format!("possu-icon-{}.lnk", std::process::id()));
         let target = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("explorer.exe");
         unsafe {
@@ -143,7 +70,6 @@ mod tests {
     }
     #[test]
     fn shell_icons_and_keys() {
-        let _com = crate::links::Apartment::init();
         let exe = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("explorer.exe");
         let app = load(&Key::App(exe)).unwrap();
         let folder = load(&Key::Folder).unwrap();

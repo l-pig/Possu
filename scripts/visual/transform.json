@@ -1,0 +1,16 @@
+{"events":[
+ {"type":"check-transform","active":true,"text":"hello_world_test","result":"helloWorldTest"},
+ {"type":"key","name":"Tab"},
+ {"type":"check-transform","active":true,"text":"hello_world_test","result":"helloWorldTest","copied":"helloWorldTest"},
+ {"type":"key","name":"Down"},
+ {"type":"check-transform","active":true,"text":"hello_world_test","result":"hello_world_test"},
+ {"type":"key","name":"Esc"},
+ {"type":"check-transform","active":false,"text":""},
+ {"type":"type","text":"tx:abc base64"},
+ {"type":"check-transform","active":true,"text":"abc base64","result":"YWJj"},
+ {"type":"key","name":"Esc"},
+ {"type":"type","text":">foo_bar"},
+ {"type":"check-transform","active":true,"text":"foo_bar","result":"fooBar"},
+ {"type":"key","name":"Enter"},
+ {"type":"check-transform","active":false,"text":"","copied":"fooBar"}
+]}

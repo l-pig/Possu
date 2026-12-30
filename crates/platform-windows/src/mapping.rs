@@ -49,3 +49,61 @@ impl IndexFile {
         }
     }
 }
+
+// Keep the read-only sharing restriction until after the view is unmapped.
+struct MappedAsset {
+    view: View,
+    _file: File,
+}
+
+impl AsRef<[u8]> for MappedAsset {
+    fn as_ref(&self) -> &[u8] {
+        &self.view
+    }
+}
+
+pub fn map_asset(path: &Path, len: usize) -> Option<Box<dyn AsRef<[u8]> + Send + Sync>> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+    if len == 0 || !crate::metadata::is_disk_path(path) {
+        return None;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() != len as u64 || !crate::metadata::attributes(&meta).can_read()
+    {
+        return None;
+    }
+    // SAFETY: the same handle excludes writers and deletion for the view's
+    // lifetime. Its length was checked after acquiring that restriction.
+    let view = unsafe { memmap2::MmapOptions::new().len(len).map(&file).ok()? };
+    Some(Box::new(MappedAsset { view, _file: file }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapped_asset_allows_readers_and_releases_after_last_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("font.ttf");
+        let data = vec![42u8; 65536];
+        std::fs::write(&path, &data).unwrap();
+        assert!(map_asset(&path, 0).is_none());
+        assert!(map_asset(&path, data.len() - 1).is_none());
+        let a = map_asset(&path, data.len()).unwrap();
+        let b = map_asset(&path, data.len()).unwrap();
+        assert_eq!(a.as_ref().as_ref(), data);
+        drop(a);
+        assert!(OpenOptions::new().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        drop(b);
+        std::fs::write(&path, b"updated").unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+}

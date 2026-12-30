@@ -45,7 +45,7 @@ impl Records {
     pub fn view(&self) -> Slice<'_> {
         Slice {
             data: &self.data[self.path_len as usize..],
-            #[cfg(any(windows, test))]
+            #[cfg(any(feature = "native-index", test))]
             count: self.count,
         }
     }
@@ -109,7 +109,6 @@ impl Records {
         self.data.extend_from_slice(lower);
         if flags & METADATA != 0 {
             self.data.extend(r.modified.to_le_bytes());
-            #[cfg(windows)]
             self.data.extend(r.bytes.to_le_bytes());
         }
         self.count += u32::from(!r.traversal_only);
@@ -118,11 +117,11 @@ impl Records {
 #[derive(Clone, Copy)]
 pub(super) struct Slice<'a> {
     data: &'a [u8],
-    #[cfg(any(windows, test))]
+    #[cfg(any(feature = "native-index", test))]
     count: u32,
 }
 impl<'a> Slice<'a> {
-    #[cfg(any(windows, test))]
+    #[cfg(any(feature = "native-index", test))]
     pub fn len(self) -> usize {
         self.count as usize
     }
@@ -183,7 +182,6 @@ impl<'a> Slice<'a> {
                 descend: flags & DESCEND != 0,
                 traversal_only: flags & TRAVERSAL_ONLY != 0,
                 modified: number(),
-                #[cfg(windows)]
                 bytes: number(),
             })
         })
@@ -238,10 +236,7 @@ mod tests {
             let mut r = Record::new(name.into(), Kind::File);
             r.hidden = i % 2 == 0;
             r.modified = i as u64;
-            #[cfg(windows)]
-            {
-                r.bytes = i as u64 * 100;
-            }
+            r.bytes = i as u64 * 100;
             records.push(r);
         }
         records.compact();
@@ -250,16 +245,14 @@ mod tests {
             assert_eq!(r.key.text(&mut String::new()), names[i].to_lowercase());
             assert_eq!(r.hidden, i % 2 == 0);
             assert_eq!(r.modified, i as u64);
-            #[cfg(windows)]
             assert_eq!(r.bytes, i as u64 * 100);
         }
         assert_eq!(records.iter().count(), names.len());
     }
-    #[cfg(windows)]
+    #[cfg(feature = "native-index")]
     #[test]
     fn non_unicode_name() {
-        use std::os::windows::ffi::OsStringExt;
-        let file = std::ffi::OsString::from_wide(&[0xd800, 65, 0xffff]);
+        let file = possu_platform::ntfs::name_from_units(&[0xd800, 65, 0xffff]);
         let mut r = Records::default();
         r.push(Record::new(file.clone(), Kind::File));
         let v = r.iter().next().unwrap();
@@ -271,9 +264,9 @@ mod tests {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(feature = "native-index", test))]
 mod snapshot;
-#[cfg(any(windows, test))]
+#[cfg(any(feature = "native-index", test))]
 pub(super) mod storage;
-#[cfg(any(windows, test))]
+#[cfg(any(feature = "native-index", test))]
 pub(super) use snapshot::Snapshot;

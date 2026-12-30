@@ -1,9 +1,10 @@
+#![cfg(windows)]
 #![forbid(unsafe_code)]
 //! Bounded text excerpts for the launcher preview pane.
-use possu_files::redirected;
+mod size;
+pub use size::{FolderSummary, measure, measure_with_summary};
 use std::fs;
 
-#[cfg(windows)]
 fn document_text(path: &std::path::Path) -> Option<String> {
     use quick_xml::{Reader, events::Event};
     use std::io::Read;
@@ -38,17 +39,16 @@ pub fn preview(path: &std::path::Path) -> String {
         .and_then(|v| v.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    #[cfg(windows)]
-    if extension == "docx" && meta.is_file() && !redirected(&meta) {
+    if !meta.is_file() || !possu_files::attributes(&meta).can_read() {
+        return format!("{size} · 暂无文本预览");
+    }
+    if extension == "docx" {
         return document_text(path).unwrap_or_else(|| "无法提取文档正文".into());
     }
-    if !meta.is_file()
-        || redirected(&meta)
-        || !matches!(
-            extension.as_str(),
-            "txt" | "md" | "json" | "toml" | "rs" | "log" | "csv"
-        )
-    {
+    if !matches!(
+        extension.as_str(),
+        "txt" | "md" | "json" | "toml" | "rs" | "log" | "csv"
+    ) {
         return format!("{size} · 暂无文本预览");
     }
     let mut buf = Vec::new();
@@ -75,4 +75,22 @@ fn text_excerpt_preserves_size_and_collapses_whitespace() {
     let result = preview(&path);
     fs::remove_file(path).unwrap();
     assert_eq!(result, "14 字节  本地 预览");
+}
+
+#[test]
+fn docx_preview_reads_only_document_text() {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("possu-preview-{}.docx", std::process::id()));
+    let mut doc = zip::ZipWriter::new(fs::File::create_new(&path).unwrap());
+    doc.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    doc.write_all("<w:p><w:t>跨平台</w:t><w:t>预览</w:t></w:p>".as_bytes())
+        .unwrap();
+    drop(doc.finish().unwrap());
+    let text = preview(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(text.trim(), "跨平台预览");
 }

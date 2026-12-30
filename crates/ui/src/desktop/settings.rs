@@ -1,8 +1,12 @@
 pub(super) mod animation;
+mod habits;
 pub(super) mod resources;
 mod transition;
 use super::*;
+#[cfg(feature = "windows-integration")]
 use possu_platform::pin_shortcut::{self, INDEX as PIN_KEY};
+#[cfg(not(feature = "windows-integration"))]
+const PIN_KEY: usize = 8;
 pub(super) const DIRECT_START: usize = PIN_KEY + 1;
 use super::{icons::*, ui::*};
 
@@ -19,6 +23,8 @@ pub(super) struct Preferences {
     pub(super) unload_idle: bool,
     pub(super) release_search: bool,
     pub(super) standby: bool,
+    pub(super) auto_clipboard: bool,
+    pub(super) learning: learning::Mode,
     pub(super) theme: usize,
     disabled: HashSet<PathBuf>,
     extra: Vec<PathBuf>,
@@ -29,17 +35,20 @@ pub(super) struct Preferences {
 }
 
 fn file() -> io::Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?;
-    Ok(PathBuf::from(base).join("Possu").join("preferences.txt"))
+    possu_platform::paths::preferences().ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
 fn show_font_license(s: &mut Launcher, _: &mut Tx) {
-    // Keep the notice and agreement in the EXE even when only possu.exe is copied.
-    const LICENSE: &str = include_str!("../../../../assets/fonts/harmonyos-sans/LICENSE.txt");
     let open = || -> io::Result<bool> {
+        if let Some(root) = possu_core::resources::root() {
+            return Ok(system::shell_open(
+                &root.join("licenses/HarmonyOS-Sans.txt"),
+            ));
+        }
+        let license = possu_core::asset_text!("assets/fonts/harmonyos-sans/LICENSE.txt");
         let path = file()?.with_file_name("HarmonyOS-Sans-LICENSE.txt");
         fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(&path, LICENSE.trim_end_matches('\0'))?;
+        fs::write(&path, license.trim_end_matches('\0'))?;
         Ok(system::shell_open(&path))
     };
     if !crate::visual() && !matches!(open(), Ok(true)) {
@@ -59,7 +68,9 @@ impl Preferences {
 
     // Pins register their own restore key only while passing clicks through.
     pub(super) fn global_keys(&self) -> impl Iterator<Item = usize> + use<> {
-        (0..2).chain([7]).chain(DIRECT_START..self.keys.len())
+        (0..2)
+            .chain(cfg!(feature = "screen-tools").then_some(7))
+            .chain(DIRECT_START..self.keys.len())
     }
 
     fn decode(data: &str) -> Self {
@@ -73,7 +84,10 @@ impl Preferences {
                 "Ctrl+T",
                 "Ctrl+P",
                 "", // Optional global screenshot shortcut
+                #[cfg(feature = "windows-integration")]
                 pin_shortcut::DEFAULT,
+                #[cfg(not(feature = "windows-integration"))]
+                "",
             ]
             .map(str::to_string)
             .to_vec(),
@@ -88,6 +102,14 @@ impl Preferences {
                     "theme" => prefs.theme = value.parse::<usize>().unwrap_or(0).min(2),
                     "tray" => prefs.tray = value == "true",
                     "hide" => prefs.hide_blur = value == "true",
+                    "learning" => {
+                        prefs.learning = match value {
+                            "active" => learning::Mode::Active,
+                            "paused" => learning::Mode::Paused,
+                            _ => learning::Mode::Off,
+                        }
+                    }
+                    "auto_clipboard" => prefs.auto_clipboard = value == "true",
                     "standby" => prefs.standby = value == "true",
                     "release_search" => prefs.release_search = value == "true",
                     "unload_idle" => prefs.unload_idle = value == "true",
@@ -101,7 +123,16 @@ impl Preferences {
                     "key" => {
                         if let Some((idx, key)) = value.split_once('|')
                             && let Ok(i @ 0..=PIN_KEY) = idx.parse::<usize>()
-                            && (i != PIN_KEY || pin_shortcut::check(key, false).is_ok())
+                            && {
+                                #[cfg(feature = "windows-integration")]
+                                {
+                                    i != PIN_KEY || pin_shortcut::check(key, false).is_ok()
+                                }
+                                #[cfg(not(feature = "windows-integration"))]
+                                {
+                                    true
+                                }
+                            }
                         {
                             prefs.keys[i] = key.into();
                         }
@@ -140,6 +171,12 @@ impl Preferences {
     fn encode(&self) -> String {
         let mut data = format!("keep={}\ncompact={}\n", self.keep_query, self.compact);
         data.push_str(&format!("low_memory={}\n", self.low_memory));
+        data.push_str(match self.learning {
+            learning::Mode::Active => "learning=active\n",
+            learning::Mode::Paused => "learning=paused\n",
+            learning::Mode::Off => "learning=off\n",
+        });
+        data.push_str(&format!("auto_clipboard={}\n", self.auto_clipboard));
         data.push_str(&format!("standby={}\n", self.standby));
         data.push_str(&format!("release_search={}\n", self.release_search));
         data.push_str(&format!("unload_idle={}\n", self.unload_idle));
@@ -221,9 +258,16 @@ impl Launcher {
     }
 
     pub(super) fn enter_settings(&mut self, section: usize, tx: &mut Tx) {
+        if self.transform.is_some() {
+            self.reset_transform();
+            self.search();
+        }
         self.cancel_recording();
         self.clips.cancel_confirmation();
         self.settings_error = "";
+        self.learning.focus = None;
+        self.learning.focus_clear = false;
+        self.learning.confirm = false;
         self.settings = Some(section);
         tx.scroll = None;
         self.sync_size(tx);
@@ -341,7 +385,11 @@ fn index_page(s: &Launcher, t: Theme, mut pane: El, anim: &animation::State) -> 
     let engine = if s.index_asleep {
         "●  索引已释放"
     } else if s.deferred {
-        "●  全盘按需加载"
+        if cfg!(feature = "windows-integration") {
+            "●  全盘按需加载"
+        } else {
+            "●  目录按需加载"
+        }
     } else if s.loading {
         "●  正在加载索引"
     } else if s.watch_incomplete {
@@ -386,11 +434,25 @@ fn index_page(s: &Launcher, t: Theme, mut pane: El, anim: &animation::State) -> 
     pane = pane.child(anim.group(0, stats));
     let mut mode = anim.row(1, 0, line(t)).h(62.).child(desc(
         t,
-        "自动索引本地磁盘",
+        if cfg!(any(
+            feature = "windows-integration",
+            feature = "native-index"
+        )) {
+            "自动索引本地磁盘"
+        } else {
+            "自动索引常用目录"
+        },
         if s.prefs.manual {
             "监测已启用的目录，变更后自动刷新索引"
         } else {
-            "自动发现固定磁盘，关闭后可添加和管理自定义目录"
+            if cfg!(any(
+                feature = "windows-integration",
+                feature = "native-index"
+            )) {
+                "自动发现固定磁盘，关闭后可添加和管理自定义目录"
+            } else {
+                "自动发现应用和常用目录，关闭后可管理自定义目录"
+            }
         },
     ));
     if s.prefs.manual {
@@ -423,7 +485,14 @@ fn index_page(s: &Launcher, t: Theme, mut pane: El, anim: &animation::State) -> 
         } else if s.index_asleep {
             "再次搜索时恢复"
         } else if s.deferred {
-            "首次搜索时加载全盘索引"
+            if cfg!(any(
+                feature = "windows-integration",
+                feature = "native-index"
+            )) {
+                "首次搜索时加载全盘索引"
+            } else {
+                "首次搜索时加载目录索引"
+            }
         } else if s.journal_only.contains(path) {
             "目录扫描 + USN"
         } else if s.ntfs.contains(path) || s.restored.contains(path) {
@@ -530,7 +599,18 @@ fn index_page(s: &Launcher, t: Theme, mut pane: El, anim: &animation::State) -> 
 }
 fn appearance(s: &Launcher, t: Theme, anim: &animation::State, pane: El) -> El {
     let mut previews = row().w_full().padding(14.).gap(10.);
-    for (i, name) in ["浅色模式", "深色模式", "跟随 Windows"].iter().enumerate() {
+    for (i, name) in [
+        "浅色模式",
+        "深色模式",
+        if cfg!(feature = "windows-integration") {
+            "跟随 Windows"
+        } else {
+            "跟随系统"
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
         let active = s.prefs.theme == i;
         let mut sample = row()
             .w_full()
@@ -624,7 +704,15 @@ fn appearance(s: &Launcher, t: Theme, anim: &animation::State, pane: El) -> El {
         .child(t.rule())
         .child(
             anim.line(1, 1, t)
-                .child(desc(t, "减少动画效果", "跟随 Windows 的动画效果设置"))
+                .child(desc(
+                    t,
+                    "减少动画效果",
+                    if cfg!(feature = "windows-integration") {
+                        "跟随 Windows 的动画效果设置"
+                    } else {
+                        "跟随系统动画设置"
+                    },
+                ))
                 .child(indicator(t, !anim.enabled)),
         );
     pane.child(group(t, anim, 1, "密度与动效", panel))
@@ -633,9 +721,16 @@ fn performance(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El 
     let hint = if s.low_memory != s.prefs.low_memory {
         "已保存，重启 Possu 后生效。下方显示当前运行策略"
     } else {
-        "按需加载全盘索引，切换后需重启 Possu"
+        if cfg!(any(
+            feature = "windows-integration",
+            feature = "native-index"
+        )) {
+            "按需加载全盘索引，切换后需重启 Possu"
+        } else {
+            "按需加载目录索引，切换后需重启 Possu"
+        }
     };
-    let standby = if s.low_memory {
+    let standby = if s.low_memory && cfg!(feature = "windows-integration") {
         anim.toggle(t, 1, |s, _| {
             s.prefs.standby = !s.prefs.standby;
             s.save_settings(false);
@@ -659,7 +754,9 @@ fn performance(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El 
                 .child(desc(
                     t,
                     "轻量待机",
-                    if s.low_memory {
+                    if !cfg!(feature = "windows-integration") {
+                        "当前环境不可用"
+                    } else if s.low_memory {
                         "隐藏 6 秒后退出界面进程，保留托盘与快捷键，唤起需重新创建窗口"
                     } else {
                         "低内存模式生效后可用。隐藏 6 秒后退出界面进程，保留托盘与快捷键"
@@ -685,7 +782,11 @@ fn performance(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El 
                 .child(desc(
                     t,
                     "后台释放索引",
-                    "隐藏 60 秒后释放已缓存的 NTFS 索引，再次搜索需等待恢复",
+                    if cfg!(feature = "native-index") {
+                        "隐藏 60 秒后释放已缓存的 NTFS 索引，再次搜索需等待恢复"
+                    } else {
+                        "隐藏 60 秒后释放索引，再次搜索需等待恢复"
+                    },
                 ))
                 .child(anim.toggle(t, 2, |s, _| {
                     s.prefs.unload_idle = !s.prefs.unload_idle;
@@ -699,10 +800,10 @@ fn performance(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El 
         anim,
     )
 }
-fn general(t: Theme, pane: El, anim: &animation::State) -> El {
+fn general(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El {
     let mut options = t.surface().radius(10.);
     for (i, (name, hint)) in [
-        ("开机自动启动 Possu", "登录 Windows 后在后台启动"),
+        ("开机自动启动 Possu", "登录后在后台启动"),
         (
             "在系统托盘显示图标",
             "左键打开搜索，右键管理索引、设置或退出",
@@ -712,6 +813,14 @@ fn general(t: Theme, pane: El, anim: &animation::State) -> El {
     .into_iter()
     .enumerate()
     {
+        if i == 0 && !possu_platform::login::is_supported() {
+            options = options.child(
+                anim.line(0, i, t)
+                    .child(desc(t, name, "当前环境不可用"))
+                    .child(indicator(t, false).opacity(0.5)),
+            );
+            continue;
+        }
         if i > 0 {
             options = options.child(t.rule());
         }
@@ -723,7 +832,7 @@ fn general(t: Theme, pane: El, anim: &animation::State) -> El {
                         0 => {
                             match integration::set_login(!s.login) {
                                 Ok(enabled) => s.login = enabled,
-                                Err(_) => s.settings_error = "无法更改 Windows 登录启动设置",
+                                Err(_) => s.settings_error = "无法更改登录启动设置",
                             }
                             return;
                         }
@@ -786,6 +895,8 @@ fn general(t: Theme, pane: El, anim: &animation::State) -> El {
         );
     pane.child(group(t, anim, 0, "启动与窗口行为", options))
         .child(group(t, anim, 1, "搜索记录与隐私", privacy))
+        .child(habits::group_view(s, t, anim))
+        .child(el().h(16.))
 }
 impl Launcher {
     pub(super) fn cancel_recording(&mut self) {
@@ -811,6 +922,9 @@ impl Launcher {
         tx.focus("preferences", false);
     }
     pub(super) fn settings_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.settings == Some(0) && self.learning_key(event, tx) {
+            return true;
+        }
         let Some(i) = self.recording else {
             if event.key == Key::Escape {
                 self.close_settings(tx);
@@ -840,6 +954,7 @@ impl Launcher {
             self.settings_error = "快捷键已被占用，请换一个按键或组合键";
             return true;
         }
+        #[cfg(feature = "windows-integration")]
         if i == PIN_KEY {
             if self.prefs.keys[i] != key {
                 if let Err(reason) = pin_shortcut::check(&key, !crate::visual()) {
@@ -924,10 +1039,7 @@ fn shortcuts(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El {
     let mut global = t.surface().radius(10.);
     for (i, (name, hint)) in [
         ("打开 Possu 启动器", "在任意界面唤起主搜索框"),
-        (
-            "直接打开剪贴板历史",
-            "快速查看 Windows 剪贴板记录与系统命令",
-        ),
+        ("直接打开剪贴板历史", "查看本次会话记录与系统命令"),
     ]
     .into_iter()
     .enumerate()
@@ -942,47 +1054,49 @@ fn shortcuts(s: &Launcher, t: Theme, pane: El, anim: &animation::State) -> El {
         }
         global = global.child(item);
     }
-    let mut screenshot = anim
-        .row(0, 2, line(t))
-        .h(62.)
-        .child(desc(t, "屏幕截图", "保留当前画面并打开 Possu 截图编辑器"))
-        .child(binding(s, t, 7));
-    if !s.prefs.keys[7].is_empty() {
-        screenshot = screenshot.child(t.touch(&CLOSE, "删除绑定", |s, _| {
-            s.cancel_recording();
-            if let Some(id) = s.bindings.remove(&7) {
-                s.unregister(id);
-            }
-            s.binding_errors.remove(&7);
-            s.prefs.keys[7].clear();
-            s.save_settings(false);
-        }));
+    #[cfg(feature = "screen-tools")]
+    {
+        let mut screenshot = anim
+            .row(0, 2, line(t))
+            .h(62.)
+            .child(desc(t, "屏幕截图", "保留当前画面并打开 Possu 截图编辑器"))
+            .child(binding(s, t, 7));
+        if !s.prefs.keys[7].is_empty() {
+            screenshot = screenshot.child(t.touch(&CLOSE, "删除绑定", |s, _| {
+                s.cancel_recording();
+                if let Some(id) = s.bindings.remove(&7) {
+                    s.unregister(id);
+                }
+                s.binding_errors.remove(&7);
+                s.prefs.keys[7].clear();
+                s.save_settings(false);
+            }));
+        }
+        global = global
+            .child(t.rule())
+            .child(screenshot)
+            .child(t.rule())
+            .child(
+                anim.row(0, 3, line(t))
+                    .h(62.)
+                    .child(desc(
+                        t,
+                        "截图指针与贴图穿透",
+                        "截图时显示或隐藏原指针，贴图时切换鼠标穿透",
+                    ))
+                    .child(binding(s, t, PIN_KEY)),
+            );
     }
-    global = global
-        .child(t.rule())
-        .child(screenshot)
-        .child(t.rule())
-        .child(
-            anim.row(0, 3, line(t))
-                .h(62.)
-                .child(desc(
-                    t,
-                    "截图指针与贴图穿透",
-                    "截图时显示或隐藏原指针，贴图时切换鼠标穿透",
-                ))
-                .child(binding(s, t, PIN_KEY)),
-        )
-        .child(t.rule())
-        .child(
-            anim.row(0, 4, line(t))
-                .h(62.)
-                .child(desc(
-                    t,
-                    "应用内文件预览",
-                    "在搜索结果中展开或收起右侧预览面板",
-                ))
-                .child(binding(s, t, 2)),
-        );
+    global = global.child(t.rule()).child(
+        anim.row(0, 4, line(t))
+            .h(62.)
+            .child(desc(
+                t,
+                "应用内文件预览",
+                "在搜索结果中展开或收起右侧预览面板",
+            ))
+            .child(binding(s, t, 2)),
+    );
     let mut actions = t.surface().radius(10.);
     for (i, (g, name)) in [
         (&FOLDER_OPEN, "打开所在文件夹"),
@@ -1127,7 +1241,11 @@ pub(super) fn view(s: &Launcher, section: usize, t: Theme, anim: &mut animation:
                 .child(logo(22.))
                 .child(label("Possu 偏好设置", 14., 650., t.ink))
                 .child(el().w(1.).h(16.).fill(t.line))
-                .child(t.small("Windows 桌面搜索启动器")),
+                .child(t.small(if cfg!(feature = "windows-integration") {
+                    "Windows 桌面搜索启动器"
+                } else {
+                    "桌面搜索启动器"
+                })),
         )
         .child(
             nav_button(t, "← 返回搜索", |s, tx| {
@@ -1233,7 +1351,7 @@ pub(super) fn view(s: &Launcher, section: usize, t: Theme, anim: &mut animation:
                 .center_y()
                 .px(2.)
                 .child(label(
-                    concat!("版本 v", env!("CARGO_PKG_VERSION")),
+                    format!("版本 v{}", possu_core::resources::version()),
                     11.,
                     400.,
                     t.sub,
@@ -1250,7 +1368,14 @@ pub(super) fn view(s: &Launcher, section: usize, t: Theme, anim: &mut animation:
     let title = titles[section];
     let hint = [
         "管理启动集成、窗口唤起行为与本地搜索记录清理",
-        "管理本地磁盘扫描方式、自定义目录与排除规则",
+        if cfg!(any(
+            feature = "windows-integration",
+            feature = "native-index"
+        )) {
+            "管理本地磁盘扫描方式、自定义目录与排除规则"
+        } else {
+            "管理常用目录、自定义目录与排除规则"
+        },
         "点击键帽后按单键或组合键，按 Esc 取消录制，支持冲突检测",
         "统一配置主题色彩、列表密度与动效偏好",
         "集中管理内存策略、待机释放规则与只读实时资源统计",
@@ -1311,7 +1436,7 @@ pub(super) fn view(s: &Launcher, section: usize, t: Theme, anim: &mut animation:
         .gap(18.)
         .scroll();
     let content = match section {
-        0 => general(t, pane, anim),
+        0 => general(s, t, pane, anim),
         1 => index_page(s, t, pane, anim),
         2 => shortcuts(s, t, pane, anim),
         4 => performance(s, t, pane, anim),
@@ -1344,12 +1469,16 @@ pub(super) fn view(s: &Launcher, section: usize, t: Theme, anim: &mut animation:
 }
 
 #[test]
+#[cfg(feature = "windows-integration")]
 fn pin_shortcut_preserves_direct_bindings() {
     let mut prefs =
         Preferences::decode("key=7|Ctrl+Alt+S\ndirect=F7|C:/Demo.exe\ndirect=F8|C:/Files");
     assert_eq!(prefs.keys[PIN_KEY], pin_shortcut::DEFAULT);
     assert_eq!(prefs.keys[DIRECT_START..], ["F7", "F8"]);
+    #[cfg(feature = "screen-tools")]
     assert_eq!(prefs.global_keys().collect::<Vec<_>>(), [0, 1, 7, 9, 10]);
+    #[cfg(not(feature = "screen-tools"))]
+    assert_eq!(prefs.global_keys().collect::<Vec<_>>(), [0, 1, 9, 10]);
     prefs.keys[7] = "9".into();
     for key in ["K", "`"] {
         prefs.keys[PIN_KEY] = key.into();

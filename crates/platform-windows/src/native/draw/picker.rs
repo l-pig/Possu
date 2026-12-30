@@ -1,12 +1,12 @@
 use super::*;
 use possu_capture::color::Hsv;
 
-pub(super) unsafe fn size_input(e: &mut Editor) {
+pub(super) fn size_input(e: &mut Editor) {
     let width = e.state.property(true);
     let Some(a) = e.size_box() else {
         return;
     };
-    let dc = e.frame.dc;
+
     let dpi = e.state.dpi;
     let d = |n: i32| (n * dpi + 48) / 96;
     let edit = e
@@ -27,7 +27,14 @@ pub(super) unsafe fn size_input(e: &mut Editor) {
     let input = area(a.l + d(3), a.t + d(4), d(27), a.h() - d(8));
     let selected = edit.is_some_and(|v| v.replace);
     if selected {
-        shape(dc, input, d(3), CAPTURE_FOCUS, 1, Some(CAPTURE_FOCUS));
+        shape(
+            &mut e.frame,
+            input,
+            d(3),
+            CAPTURE_FOCUS,
+            1,
+            Some(CAPTURE_FOCUS),
+        );
     }
     let center = |x, y| pt(a.l + d(x), a.t + a.h() / 2 + y);
     raster::caption(
@@ -50,7 +57,7 @@ pub(super) unsafe fn size_input(e: &mut Editor) {
     );
     let divider = e.size_divider(a, false);
     shape(
-        dc,
+        &mut e.frame,
         area(divider, a.t + d(8), d(1), d(12)),
         0,
         0xcbd5e1,
@@ -74,7 +81,7 @@ pub(super) unsafe fn size_input(e: &mut Editor) {
     }
     raster::stepper(&mut e.frame, area(divider, a.t, d(21), a.h()), dpi, false);
 }
-pub(super) unsafe fn rainbow(e: &mut Editor, opts: Area, color: u32) {
+pub(super) fn rainbow(e: &mut Editor, opts: Area, color: u32) {
     let p = pt(opts.r - e.state.px(19), opts.t + e.state.px(16));
     let is_shape = e.state.plain_step()
         || e.state
@@ -153,7 +160,7 @@ pub(super) unsafe fn rainbow(e: &mut Editor, opts: Area, color: u32) {
             e.state.px(84),
             e.state.px(22),
         );
-        shape(e.frame.dc, a, e.state.px(4), DARK, 1, Some(DARK));
+        shape(&mut e.frame, a, e.state.px(4), DARK, 1, Some(DARK));
         label(&mut e.frame, a, "自定义颜色", e.state.px(11), WHITE);
     }
 }
@@ -187,14 +194,14 @@ fn gradient(frame: &mut Surface, a: Area, r: f32, hue: Option<f32>) {
         }
     }
 }
-pub(crate) unsafe fn properties(e: &mut Editor) {
+pub(crate) fn properties(e: &mut Editor) {
     let Some(edit) = &e.state.edit else {
         return;
     };
     if edit.field == Field::Size {
         return;
     }
-    let dc = e.frame.dc;
+
     let d = |v| edit.scale(v);
     let cell = |x, y, w, h| edit.cell(x, y, w, h);
     panel(&mut e.frame, edit.panel, d(96), Panel::Picker);
@@ -257,7 +264,14 @@ pub(crate) unsafe fn properties(e: &mut Editor) {
         0xf2f4f6,
     );
     if edit.original().contains(e.state.cursor) {
-        shape(dc, edit.original(), d(8), CAPTURE_FOCUS, d(1), Some(ACTIVE));
+        shape(
+            &mut e.frame,
+            edit.original(),
+            d(8),
+            CAPTURE_FOCUS,
+            d(1),
+            Some(ACTIVE),
+        );
     }
     for (x, name, color, ink) in [
         (22, "原色", edit.before, INK),
@@ -292,7 +306,7 @@ pub(crate) unsafe fn properties(e: &mut Editor) {
     label(&mut e.frame, cell(17, 229, 25, 24), "HEX", d(10), MUTED);
     let input = cell(41, 232, 50, 18);
     if edit.field == Field::Hex && edit.replace {
-        shape(dc, input, d(2), ACTIVE, 1, Some(ACTIVE));
+        shape(&mut e.frame, input, d(2), ACTIVE, 1, Some(ACTIVE));
     }
     label(&mut e.frame, input, &format!("#{}", edit.text), d(11), INK);
     let [_, r, g, b] = c.to_be_bytes();
@@ -325,7 +339,14 @@ pub(crate) unsafe fn properties(e: &mut Editor) {
         d(10),
         MUTED,
     );
-    shape(dc, cell(13, 297, 198, 1), 0, PANEL, 1, Some(PANEL));
+    shape(
+        &mut e.frame,
+        cell(13, 297, 198, 1),
+        0,
+        PANEL,
+        1,
+        Some(PANEL),
+    );
     let ok = edit.confirm();
     let bg = if edit.value().is_none() {
         MUTED
@@ -336,7 +357,7 @@ pub(crate) unsafe fn properties(e: &mut Editor) {
     };
     raster::rounded(&mut e.frame, ok, d(4), bg, 1, bg);
     if edit.cancel().contains(e.state.cursor) {
-        shape(dc, edit.cancel(), d(4), ACTIVE, 1, Some(ACTIVE));
+        shape(&mut e.frame, edit.cancel(), d(4), ACTIVE, 1, Some(ACTIVE));
     }
     label(&mut e.frame, edit.cancel(), "取消", d(11), MUTED);
     label(

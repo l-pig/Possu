@@ -12,9 +12,19 @@ pub const CAPTURE_ON_DARK: u32 = 0xff8ec2;
 pub const CAPTURE_TINT: u32 = 0xffeaf2;
 pub const CAPTURE_TINT_DARK: u32 = 0x3e293c;
 
-pub static HARMONY_REGULAR: &[u8] =
-    include_bytes!("../../../assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf");
-pub static HARMONY_MEDIUM: &[u8] =
-    include_bytes!("../../../assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf");
-pub static HARMONY_BOLD: &[u8] =
-    include_bytes!("../../../assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf");
+// Do not inline TTF byte arrays into both the editor and launcher.
+#[cfg(feature = "fonts")]
+#[cfg_attr(not(feature = "distribution"), inline(never))]
+pub fn harmony_regular() -> &'static [u8] {
+    crate::asset!("assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf")
+}
+#[cfg(feature = "fonts")]
+#[cfg_attr(not(feature = "distribution"), inline(never))]
+pub fn harmony_medium() -> &'static [u8] {
+    crate::asset!("assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf")
+}
+#[cfg(feature = "fonts")]
+#[cfg_attr(not(feature = "distribution"), inline(never))]
+pub fn harmony_bold() -> &'static [u8] {
+    crate::asset!("assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf")
+}
