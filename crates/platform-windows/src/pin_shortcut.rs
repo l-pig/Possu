@@ -86,16 +86,20 @@ pub fn notify() {
 #[cfg(feature = "capture")]
 impl Shortcut {
     pub fn load() -> Self {
-        let data = crate::paths::preferences()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .unwrap_or_default();
-        Self::from_preferences(&data)
+        crate::paths::config_dir()
+            .and_then(|root| {
+                possu_core::preferences::shortcut(&root, INDEX)
+                    .ok()
+                    .flatten()
+            })
+            .as_deref()
+            .and_then(parse)
+            .unwrap_or_else(|| parse(DEFAULT).unwrap())
     }
+    #[cfg(test)]
     pub(crate) fn from_preferences(data: &str) -> Self {
-        let prefix = format!("key={INDEX}|");
-        data.lines()
-            .filter_map(|line| line.strip_prefix(&prefix))
-            .next_back()
+        possu_core::preferences::Profile::legacy(data).keys[INDEX]
+            .as_deref()
             .and_then(parse)
             .unwrap_or_else(|| parse(DEFAULT).unwrap())
     }

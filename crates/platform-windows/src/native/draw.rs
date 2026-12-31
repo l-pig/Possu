@@ -114,7 +114,6 @@ pub(super) fn marks(
         .filter(|m| m.tool == Tool::Eraser)
         .map(|m| possu_capture::eraser::Cut::new(m, sel));
     for (index, m) in marks.iter().chain(pending).enumerate() {
-        let a = Area::between(m.start, m.end);
         let dpi = m.dpi;
         let w = (m.width * dpi + 48) / 96;
         match m.tool {
@@ -131,41 +130,17 @@ pub(super) fn marks(
             Tool::Text => {
                 raster::lettering::paint_text(frame, sel, m, editing.filter(|e| e.index == index))
             }
-            Tool::Mosaic => {
-                let stride = frame.w as usize;
-                let pixels = frame.pixels();
-                let step = 8 + w * 2;
-                for y in (a.t.max(sel.t)..a.b.min(sel.b)).step_by(step as usize) {
-                    for x in (a.l.max(sel.l)..a.r.min(sel.r)).step_by(step as usize) {
-                        let right = (x + step).min(a.r).min(sel.r) as usize;
-                        let bottom = (y + step).min(a.b).min(sel.b);
-                        let (mut red, mut green, mut blue, mut count) = (0, 0, 0, 0);
-                        for j in y..bottom {
-                            let row = j as usize * stride;
-                            for v in &pixels[row + x as usize..row + right] {
-                                red += (v >> 16) & 255;
-                                green += (v >> 8) & 255;
-                                blue += v & 255;
-                                count += 1;
-                            }
-                        }
-                        let avg = ((red / count) << 16) | ((green / count) << 8) | (blue / count);
-                        for j in y..bottom {
-                            let row = j as usize * stride;
-                            pixels[row + x as usize..row + right].fill(avg);
-                        }
-                    }
-                }
-            }
+            Tool::Mosaic => possu_capture::mosaic::draw(frame, sel, m),
         }
     }
     n
 }
 // Stitch dimensions are logical pixels. Keep all selection and export coordinates
 // in device pixels, and use the same metrics for hit testing and rendering.
-pub(super) const BAR_WIDTH: i32 = 850;
-const CENTERS: [i32; 19] = [
-    41, 77, 113, 149, 185, 221, 257, 293, 329, 365, 401, 437, 473, 509, 555, 591, 638, 674, 710,
+pub(super) const BAR_WIDTH: i32 = 886;
+const CENTERS: [i32; 20] = [
+    41, 77, 113, 149, 185, 221, 257, 293, 329, 365, 401, 437, 473, 509, 545, 591, 627, 674, 710,
+    746,
 ];
 const SETTINGS: [i32; 8] = [21, 47, 73, 116, 138, 160, 182, 204];
 const MUTED: u32 = 0x434655;
@@ -177,7 +152,7 @@ macro_rules! symbol {
         possu_core::asset_text!(concat!("assets/material/", $name, ".svg"))
     };
 }
-static ICONS: std::sync::LazyLock<[&str; 19]> = std::sync::LazyLock::new(|| {
+static ICONS: std::sync::LazyLock<[&str; 20]> = std::sync::LazyLock::new(|| {
     [
         symbol!("arrow_selector_tool"),
         symbol!("rectangle"),
@@ -193,6 +168,7 @@ static ICONS: std::sync::LazyLock<[&str; 19]> = std::sync::LazyLock::new(|| {
         symbol!("straighten"),
         symbol!("swipe_down"),
         symbol!("videocam"),
+        symbol!("document_scanner"),
         symbol!("undo"),
         symbol!("redo"),
         symbol!("keep"),
@@ -200,7 +176,7 @@ static ICONS: std::sync::LazyLock<[&str; 19]> = std::sync::LazyLock::new(|| {
         symbol!("close"),
     ]
 });
-const TIPS: [(&str, &str); 20] = [
+const TIPS: [(&str, &str); 21] = [
     ("选择/移动", "V"),
     ("矩形", "R"),
     ("椭圆", "O"),
@@ -215,6 +191,7 @@ const TIPS: [(&str, &str); 20] = [
     ("测距", "D"),
     ("长截屏", "L"),
     ("区域录屏", "G"),
+    ("识别选区文字并复制", "W"),
     ("撤销", "Ctrl+Z"),
     ("重做", "Ctrl+Y"),
     ("贴图", "F3"),
@@ -268,7 +245,7 @@ fn nearest(centers: &[i32], x: i32) -> usize {
         .0
 }
 pub fn button(x: i32) -> usize {
-    if x >= 736 {
+    if x >= 772 {
         CENTERS.len()
     } else {
         nearest(&CENTERS, x)
@@ -301,8 +278,76 @@ pub(super) fn add_leader_button(e: &Editor, pop: Area) -> Area {
         e.state.px(24),
     )
 }
+pub(super) const MOSAIC_MODES: i32 = 114;
+pub(super) fn mosaic_cells(e: &Editor, opts: Area) -> [Area; 5] {
+    let d = |x| e.state.px(x);
+    [(10, 44), (54, 44), (120, 76), (202, 78), (286, 78)]
+        .map(|(x, w)| area(opts.l + d(x), opts.t + d(4), d(w), d(24)))
+}
+fn mosaic_options(e: &mut Editor, opts: Area) {
+    let dpi = e.state.dpi;
+    let d = |x| (x * dpi + 48) / 96;
+    let cells = mosaic_cells(e, opts);
+    let brush = e.state.mosaic_brush;
+    raster::rounded(
+        &mut e.frame,
+        area(opts.l + d(7), opts.t + d(1), d(94), d(30)),
+        d(6),
+        PANEL,
+        d(1),
+        0xeceef0,
+    );
+    let divider = area(opts.l + d(107), opts.t + d(8), d(1), d(16));
+    shape(&mut e.frame, divider, 0, PANEL, 1, Some(PANEL));
+    for (i, (a, text)) in cells
+        .into_iter()
+        .zip(["框选", "涂抹", "细 16px", "中 28px", "粗 44px"])
+        .enumerate()
+    {
+        if i >= 2 && !brush {
+            break;
+        }
+        let active = if i < 2 {
+            i == usize::from(brush)
+        } else {
+            e.state.mosaic_width == 2 * (i as i32 - 1)
+        };
+        if active || a.contains(e.state.cursor) {
+            raster::rounded(
+                &mut e.frame,
+                a,
+                d(if i < 2 { 4 } else { 6 }),
+                if active { BRAND } else { 0xfff0f7 },
+                d(1),
+                0xfff0f7,
+            );
+        }
+        let color = if active { 0xc81e6a } else { 0x554248 };
+        let mut title = a;
+        if i >= 2 {
+            let r = 4 + 2 * (i as i32 - 2);
+            raster::disc(
+                &mut e.frame,
+                a,
+                pt(a.l + d(8 + r), a.t + a.h() / 2),
+                d(r) as f32,
+                color,
+                0.,
+            );
+            title.l += d(10 + 2 * r);
+        }
+        label(
+            &mut e.frame,
+            title,
+            text,
+            d(if i < 2 { 12 } else { 11 }),
+            color,
+        );
+    }
+}
 pub fn option_width_extra(e: &Editor, tool: Tool) -> i32 {
     match tool {
+        Tool::Mosaic => MOSAIC_MODES,
         Tool::Arrow => 114,
         Tool::Number if e.state.plain_step() => 104,
         Tool::Number => 222,
@@ -584,30 +629,64 @@ pub fn controls(e: &mut Editor) {
         e.state.logical(a.h()).max(1)
     );
     let extra = (dimensions.chars().count() as i32 - 9).max(0) * 7;
-    let badge = area(
-        a.l.min(e.state.bounds.r - d(322 + extra)).max(0),
-        (a.t - d(32)).max(0),
-        d(322 + extra),
-        d(22),
-    );
-    shadow(&mut e.frame, badge, d(4), d(3), u);
-    shadow(&mut e.frame, badge, d(2), d(2), d(2));
-    let bg = 0x373a3d;
-    let fg = 0xeff1f3;
-    raster::rounded(&mut e.frame, badge, d(4), bg, 1, bg);
-    // Match the three independently spaced spans and their opacity.
-    let mut span = |x, w, text: &str, alpha| {
+    if e.results.is_some() {
+        let x = a.l.min(e.state.bounds.r - d(275 + extra)).max(0);
+        let y = (a.t - d(36)).max(0);
+        let cell = |l, w| area(x + d(l), y + d(8), d(w), d(20));
+        let badge = area(x, y, d(275 + extra), d(36));
+        shadow(&mut e.frame, badge, d(4), d(3), u);
+        raster::rounded(&mut e.frame, badge, d(8), 0x554248, u, DARK);
         label(
             &mut e.frame,
-            area(badge.l + d(x), badge.t, d(w), badge.h()),
-            text,
+            cell(10, 67 + extra),
+            &dimensions,
             d(11),
-            blend(bg, fg, alpha),
-        )
-    };
-    span(10, 65 + extra, &dimensions, 255);
-    span(82 + extra, 9, "|", 102);
-    span(98 + extra, 214, "单击标注选中 · Del 删除 · ESC 取消", 204);
+            BRAND,
+        );
+        for (left, w, value) in [
+            (78, 12, "|"),
+            (90, 21, "按"),
+            (132, 69, "识别文字 ·"),
+            (244, 27, "退出"),
+        ] {
+            label(&mut e.frame, cell(left + extra, w), value, d(12), 0xeff1f3);
+        }
+        for (left, w, key) in [(112, 20, "W"), (201, 36, "Esc")] {
+            let cap = cell(left + extra, w);
+            raster::rounded(&mut e.frame, cap, d(4), 0x554248, u, 0x191c1e);
+            label(&mut e.frame, cap, key, d(11), 0xeff1f3);
+        }
+    } else {
+        let badge = area(
+            a.l.min(e.state.bounds.r - d(322 + extra)).max(0),
+            (a.t - d(32)).max(0),
+            d(322 + extra),
+            d(22),
+        );
+        shadow(&mut e.frame, badge, d(4), d(3), u);
+        shadow(&mut e.frame, badge, d(2), d(2), d(2));
+        let bg = 0x373a3d;
+        let fg = 0xeff1f3;
+        raster::rounded(&mut e.frame, badge, d(4), bg, 1, bg);
+        // Match the three independently spaced spans and their opacity.
+        let mut span = |x, w, text: &str, alpha| {
+            label(
+                &mut e.frame,
+                area(badge.l + d(x), badge.t, d(w), badge.h()),
+                text,
+                d(11),
+                blend(bg, fg, alpha),
+            )
+        };
+        span(10, 65 + extra, &dimensions, 255);
+        span(82 + extra, 9, "|", 102);
+        if matches!(e.ocr, ocr::Status::Working(_)) {
+            span(98 + extra, 214, "按 W 识别文字 · Esc 取消", 204);
+            toolbar(e);
+            return;
+        }
+        span(98 + extra, 214, "单击标注选中 · Del 删除 · ESC 取消", 204);
+    }
     if !e.state.chosen
         || matches!(
             e.state.drag,
@@ -874,7 +953,11 @@ pub(super) fn toolbar(e: &mut Editor) {
     let (bar, opts) = bars(e);
     let at = |x, y, w, h| area(bar.l + d(x), bar.t + d(y), d(w), d(h));
     // The main toolbar sits above the properties shadow in the Stitch layout.
-    if e.ruler.is_none() && e.sampler.is_none() && e.state.options_tool().is_some() {
+    if !matches!(e.ocr, ocr::Status::Working(_))
+        && e.ruler.is_none()
+        && e.sampler.is_none()
+        && e.state.options_tool().is_some()
+    {
         panel(&mut e.frame, opts, dpi, Panel::Options);
     }
     panel(&mut e.frame, bar, dpi, Panel::Main);
@@ -885,13 +968,17 @@ pub(super) fn toolbar(e: &mut Editor) {
         d(16),
         0x90929e,
     );
-    let hover = if bar.contains(e.state.cursor) && e.state.cursor.x >= bar.l + d(26) {
+    let hover = if !matches!(e.ocr, ocr::Status::Idle) {
+        None
+    } else if bar.contains(e.state.cursor) && e.state.cursor.x >= bar.l + d(26) {
         Some(button(e.state.logical(e.state.cursor.x - bar.l)))
     } else {
         None
     };
     for (i, &x) in CENTERS.iter().enumerate() {
-        let active = if e.ruler.is_some() {
+        let active = if hover == Some(OCR_BUTTON) || matches!(e.ocr, ocr::Status::Working(_)) {
+            i == OCR_BUTTON
+        } else if e.ruler.is_some() {
             i == RULER_BUTTON
         } else if e.sampler.is_some() {
             i == SAMPLER_BUTTON
@@ -932,26 +1019,31 @@ pub(super) fn toolbar(e: &mut Editor) {
             color,
         );
     }
-    for x in [532, 614] {
+    if e.results.is_some() {
+        let key = at(CENTERS[OCR_BUTTON] + 6, -2, 15, 14);
+        raster::rounded(&mut e.frame, key, d(4), 0xdac0c7, u, 0xe6e8ea);
+        label(&mut e.frame, key, "W", d(9), 0x554248);
+    }
+    for x in [568, 650] {
         shape(&mut e.frame, at(x, 11, 1, 18), 0, PANEL, 1, Some(PANEL));
     }
-    layer_shadow(&mut e.frame, at(736, 6, 106, 28), d(1), d(1), 0, 13., 0);
-    raster::rounded(&mut e.frame, at(736, 6, 106, 28), d(7), BRAND, 1, BRAND);
+    layer_shadow(&mut e.frame, at(772, 6, 106, 28), d(1), d(1), 0, 13., 0);
+    raster::rounded(&mut e.frame, at(772, 6, 106, 28), d(7), BRAND, 1, BRAND);
     symbol(
         &mut e.frame,
         symbol!("check"),
-        pt(bar.l + d(756), bar.t + d(20)),
+        pt(bar.l + d(792), bar.t + d(20)),
         d(16),
         ON_BRAND,
     );
     label(
         &mut e.frame,
-        at(763, 6, 77, 28),
+        at(799, 6, 77, 28),
         "复制并完成",
         d(12),
         ON_BRAND,
     );
-    if e.ruler.is_some() || e.sampler.is_some() {
+    if e.ruler.is_some() || e.sampler.is_some() || matches!(e.ocr, ocr::Status::Working(_)) {
         return;
     }
     if e.state.options_tool() == Some(Tool::Eraser) {
@@ -1012,7 +1104,9 @@ pub(super) fn toolbar(e: &mut Editor) {
                 Some(PANEL),
             );
         }
-        if ext > 0 && !e.state.plain_step() {
+        if tool == Tool::Mosaic {
+            mosaic_options(e, opts);
+        } else if ext > 0 && !e.state.plain_step() {
             for (i, style) in Arrow::STYLES.into_iter().enumerate() {
                 let x = ext - 96 + i as i32 * 24;
                 let a = cell(x - 10, 6, 20, 20);
@@ -1038,67 +1132,69 @@ pub(super) fn toolbar(e: &mut Editor) {
             );
         }
 
-        picker::rainbow(e, opts, color);
-        let opts = area(
-            opts.l + d(ext + if tool.numeric_width() { 3 } else { 0 }),
-            opts.t,
-            d(223),
-            d(32),
-        );
-        for (i, &x) in SETTINGS.iter().enumerate() {
-            if i < 3 && tool.numeric_width() {
-                continue;
+        if !(tool == Tool::Mosaic && e.state.mosaic_brush) {
+            picker::rainbow(e, opts, color);
+            let opts = area(
+                opts.l + d(ext + if tool.numeric_width() { 3 } else { 0 }),
+                opts.t,
+                d(223),
+                d(32),
+            );
+            for (i, &x) in SETTINGS.iter().enumerate() {
+                if i < 3 && tool.numeric_width() {
+                    continue;
+                }
+                let x = opts.l + d(x);
+                let y = opts.t + d(16);
+                let (r, color) = if i < 3 {
+                    let active = width == 2 + i as i32 * 2;
+                    if active {
+                        shape(
+                            &mut e.frame,
+                            area(x - d(10), y - d(10), d(20), d(20)),
+                            d(4),
+                            ACTIVE,
+                            1,
+                            Some(ACTIVE),
+                        );
+                    }
+                    (d([2, 4, 5][i]), if active { CAPTURE_INK } else { MUTED })
+                } else {
+                    let c = COLORS[i - 3];
+                    if c == e
+                        .state
+                        .edit
+                        .as_ref()
+                        .filter(|edit| edit.field != Field::Size)
+                        .map_or(color, |edit| edit.before)
+                    {
+                        raster::disc(
+                            &mut e.frame,
+                            e.state.bounds,
+                            pt(x, y),
+                            d(10) as f32,
+                            CAPTURE_FOCUS,
+                            d(2) as f32,
+                        );
+                    }
+                    (d(8), c)
+                };
+                raster::disc(&mut e.frame, e.state.bounds, pt(x, y), r as f32, color, 0.);
             }
-            let x = opts.l + d(x);
-            let y = opts.t + d(16);
-            let (r, color) = if i < 3 {
-                let active = width == 2 + i as i32 * 2;
-                if active {
-                    shape(
-                        &mut e.frame,
-                        area(x - d(10), y - d(10), d(20), d(20)),
-                        d(4),
-                        ACTIVE,
-                        1,
-                        Some(ACTIVE),
-                    );
-                }
-                (d([2, 4, 5][i]), if active { CAPTURE_INK } else { MUTED })
-            } else {
-                let c = COLORS[i - 3];
-                if c == e
-                    .state
-                    .edit
-                    .as_ref()
-                    .filter(|edit| edit.field != Field::Size)
-                    .map_or(color, |edit| edit.before)
-                {
-                    raster::disc(
-                        &mut e.frame,
-                        e.state.bounds,
-                        pt(x, y),
-                        d(10) as f32,
-                        CAPTURE_FOCUS,
-                        d(2) as f32,
-                    );
-                }
-                (d(8), c)
-            };
-            raster::disc(&mut e.frame, e.state.bounds, pt(x, y), r as f32, color, 0.);
+            shape(
+                &mut e.frame,
+                area(opts.l + d(95), opts.t + d(9), u, d(14)),
+                0,
+                PANEL,
+                1,
+                Some(PANEL),
+            );
         }
-        shape(
-            &mut e.frame,
-            area(opts.l + d(95), opts.t + d(9), u, d(14)),
-            0,
-            PANEL,
-            1,
-            Some(PANEL),
-        );
     }
     if let Some(i) = hover {
         let (name, key) = TIPS[i];
         let width = 18 + name.chars().count() as i32 * 11 + 12 + key.len() as i32 * 7;
-        let x = (CENTERS.get(i).copied().unwrap_or(789) - width / 2).clamp(0, BAR_WIDTH - width);
+        let x = (CENTERS.get(i).copied().unwrap_or(825) - width / 2).clamp(0, BAR_WIDTH - width);
         let y = if e.state.options_tool().is_some() {
             if opts.t < bar.t && bar.b + d(32) <= e.state.bounds.b {
                 50
@@ -1151,6 +1247,9 @@ pub(super) fn step_canvas(e: &Editor) -> bool {
 }
 
 pub(super) fn loupe(e: &mut Editor, layer: Option<&mut Layer>) {
+    if e.results.as_ref().is_some_and(|r| r.cursor(e).is_some()) {
+        return;
+    }
     let cache = layer.filter(|_| step_canvas(e));
     let dpi = e.state.dpi;
     let d = |x: i32| (x * dpi + 48) / 96;
@@ -1163,7 +1262,9 @@ pub(super) fn loupe(e: &mut Editor, layer: Option<&mut Layer>) {
         e.cursor_monitor()
     };
     let x = if fixed {
-        if a.r + d(144) <= screen.r {
+        if e.results.is_some() && a.l - d(144) >= screen.l {
+            a.l - d(144)
+        } else if a.r + d(144) <= screen.r {
             a.r + d(24)
         } else if a.l - d(144) >= screen.l {
             a.l - d(144)
@@ -1460,12 +1561,15 @@ fn eraser_options(e: &mut Editor, opts: Area) {
 }
 
 // Editor chrome only: the pointer hotspot is the center of the physical erasure.
-pub(super) fn eraser_ring(e: &mut Editor) {
+pub(super) fn mosaic_ring(e: &mut Editor) {
+    let p = e.state.pending.as_ref().map_or(e.state.cursor, |m| m.end);
+    brush_ring(e, possu_capture::mosaic::diameter(e.state.mosaic_width), p);
+}
+pub(super) fn brush_ring(e: &mut Editor, diameter: i32, p: Point) {
     let scale = e.state.dpi as f32 / 96.;
-    let radius = e.state.eraser_size as f32 * scale * 0.5;
+    let radius = diameter as f32 * scale * 0.5;
     let dashes = (std::f32::consts::TAU * radius / (9. * scale)).round();
     let extent = (radius + scale + 1.).ceil() as i32;
-    let p = e.state.cursor;
     let clip = e.state.sel;
     let stride = e.frame.w;
     let pixels = e.frame.pixels();

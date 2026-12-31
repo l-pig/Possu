@@ -61,6 +61,8 @@ visual-test = ["desktop", "dep:raw-window-handle", "dep:windows-sys",
     "windows-sys/Win32_UI_Shell", "windows-sys/Win32_Graphics_Gdi",
     "windows-sys/Win32_UI_Input_KeyboardAndMouse", "windows-sys/Win32_UI_WindowsAndMessaging"]
 capture = [
+    "possu-core/preferences",
+    "possu-capture/ocr",
     "dep:ecran",
     "dep:winsafe",
     "dep:enigo",

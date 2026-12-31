@@ -1,4 +1,4 @@
-//! SQLite and the hot ranking cache belong exclusively to the index worker.
+//! The learning connection and hot ranking cache belong exclusively to the index worker.
 use rusqlite::{Connection, Result, params};
 use sha2::{Digest, Sha256};
 use std::{
@@ -85,12 +85,14 @@ struct Store {
     stats: HashMap<Key, Stat>,
 }
 impl Store {
-    fn open(path: &Path) -> Result<Self> {
+    fn open(path: &Path, create: bool) -> Result<Option<Self>> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_millis(250))?;
         db.pragma_update(None, "secure_delete", true)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         match version {
+            // A fresh preferences database has no learning tables yet.
+            0 if !create => return Ok(None),
             0 => db.execute_batch(
                 "BEGIN IMMEDIATE;
                 CREATE TABLE learning_meta(salt BLOB NOT NULL);
@@ -120,7 +122,7 @@ impl Store {
                 Ok(((r.get(0)?, r.get(1)?), stat))
             })?
             .collect::<Result<_>>()?;
-        Ok(Self { db, salt, stats })
+        Ok(Some(Self { db, salt, stats }))
     }
 
     fn record(&mut self, input: &str, path: &Path, time: i64) -> Result<()> {
@@ -210,9 +212,11 @@ impl State {
                 std::fs::create_dir_all(parent)
                     .map_err(|_| rusqlite::Error::InvalidPath(parent.into()))?;
             }
-            self.store = Some(Store::open(path)?);
+            self.store = Store::open(path, self.mode == Mode::Active)?;
         }
-        let store = self.store.as_mut().unwrap();
+        let Some(store) = self.store.as_mut() else {
+            return Ok((0, 0));
+        };
         match action {
             Action::Open(q, p) if self.mode == Mode::Active => store.record(&q, &p, now())?,
             Action::Clear => store.clear()?,
@@ -241,6 +245,40 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn learning_and_preferences_share_database() {
+        use possu_core::preferences::Profile;
+        for preferences_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let db = root.join("data/possu.db");
+            let mut state = State::default();
+            if preferences_first {
+                Profile::load(root).unwrap();
+                assert_eq!(state.update(Action::Set(Mode::Off), &db).unwrap(), (0, 0));
+                assert_eq!(
+                    Connection::open(&db)
+                        .unwrap()
+                        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+            }
+            state.update(Action::Set(Mode::Active), &db).unwrap();
+            state
+                .update(Action::Open("term".into(), "app.exe".into()), &db)
+                .unwrap();
+            let mut prefs = Profile::load(root).unwrap();
+            prefs.rules.push("tmp/".into());
+            prefs.save(root).unwrap();
+            drop(state);
+            let mut state = State::default();
+            assert!(state.update(Action::Set(Mode::Active), &db).unwrap().0 > 0);
+            assert_eq!(state.update(Action::Clear, &db).unwrap().0, 0);
+            assert_eq!(Profile::load(root).unwrap(), prefs);
+        }
+    }
 
     #[test]
     fn restart_pause_disable_clear_and_privacy() {
@@ -299,7 +337,7 @@ mod tests {
     fn decay_and_rollback() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("possu.db");
-        let mut store = Store::open(&path).unwrap();
+        let mut store = Store::open(&path, true).unwrap().unwrap();
         let p = Path::new("demo/files");
         store.record("first", p, 0).unwrap();
         let id = target(&store.salt, p.parent().unwrap(), p.file_name().unwrap());
@@ -310,7 +348,7 @@ mod tests {
         assert!(store.record("second", p, 1).is_err());
         assert_eq!(store.stats[&(id, GLOBAL)].last, 0);
         drop(store);
-        let store = Store::open(&path).unwrap();
+        let store = Store::open(&path, true).unwrap().unwrap();
         assert_eq!(store.stats[&(id, GLOBAL)].last, 0);
         assert_eq!(store.stats.len(), 2);
     }

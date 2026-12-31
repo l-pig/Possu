@@ -181,6 +181,19 @@ pub fn populate(s: &mut Launcher) {
             }
         }
         "index" => s.settings = Some(1),
+        "index-running" => {
+            s.settings = Some(1);
+            s.prefs.manual = false;
+            s.updated = "12-31 13:14".into();
+            s.scan_ms = Some(2595);
+            s.roots.clear();
+            for (drive, count) in [("C", 285033), ("D", 311125), ("E", 41342)] {
+                let path = PathBuf::from(format!("{drive}:\\"));
+                s.roots.push((path.clone(), false));
+                s.ntfs.insert(path.clone());
+                s.counts.insert(path, count);
+            }
+        }
         "learning" => {
             s.settings = Some(0);
             s.learning.summary = Some((0, 0));

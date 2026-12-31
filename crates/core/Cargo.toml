@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 chrono = {version = "0.4.45", default-features = false, features = ["clock", "std"]}
 
 sha2 = { version = "0.10", optional = true }
@@ -19,6 +20,10 @@ serde_json = {version="1",optional=true}
 sha2 = { version = "0.10", optional = true }
 
 [features]
+preferences = ["dep:rusqlite"]
 release = ["dep:ring","dep:hex","dep:semver","dep:serde","dep:serde_json"]
 distribution = ["dep:sha2","release"]
 fonts = []
+
+[dev-dependencies]
+tempfile = "3"

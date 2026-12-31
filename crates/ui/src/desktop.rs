@@ -560,6 +560,11 @@ impl Launcher {
 pub fn run() {
     let prefs = settings::Preferences::load();
     let low_memory = prefs.low_memory;
+    let settings_error = if prefs.load_failed {
+        "无法读取设置，当前更改仅本次有效"
+    } else {
+        ""
+    };
     let (handle, events) = host::channel();
     #[cfg(feature = "windows-integration")]
     let incoming = !crate::visual() && standby::incoming();
@@ -658,7 +663,7 @@ pub fn run() {
         fixture: Default::default(),
         scan_ms: None,
         learning: Default::default(),
-        settings_error: "",
+        settings_error,
         work_area: None,
         browser: None,
         dir_job: None,

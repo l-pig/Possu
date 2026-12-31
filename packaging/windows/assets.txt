@@ -15,3 +15,9 @@ assets/tray.rgba|resources/icons/tray.rgba
 assets/capture-cursors.bin|resources/cursors/capture-cursors.bin
 crates/plugins/src/eurofxref-daily.xml|resources/rates/eurofxref-daily.xml
 assets/material/*.svg|resources/material/*.svg
+assets/ocr/det.onnx|resources/ocr/det.onnx
+assets/ocr/rec.onnx|resources/ocr/rec.onnx
+assets/ocr/det.yml|resources/ocr/det.yml
+assets/ocr/rec.yml|resources/ocr/rec.yml
+assets/ocr/NOTICE.txt|licenses/PaddleOCR-NOTICE.txt
+assets/ocr/LICENSE|licenses/PaddleOCR.txt

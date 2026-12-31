@@ -158,6 +158,9 @@ impl Editor {
     }
 
     pub(super) fn cursor_kind(&self) -> Kind {
+        if let Some(kind) = self.results.as_ref().and_then(|r| r.cursor(self)) {
+            return kind;
+        }
         let s = &self.state;
         let p = s.cursor;
         if self.ruler.is_some() && !self.ruler_bar() {

@@ -211,33 +211,84 @@ pub fn caption(
     bold: bool,
     color: u32,
 ) {
-    let face = caption_face(bold);
-    let scale = size as f32 / face.units_per_em() as f32;
-    let glyphs = text.chars().filter_map(|c| face.glyph_index(c)).map(|id| {
-        (
-            id,
-            face.glyph_hor_advance(id).unwrap_or_default() as f32 * scale,
-        )
-    });
-    let mut x = center.x as f32 - glyphs.clone().map(|(_, advance)| advance).sum::<f32>() * 0.5;
-    let baseline = center.y as f32
-        + if text.is_ascii() {
-            (size as f32 * 0.365).round()
-        } else {
-            size as f32 * 0.38
-        };
-    let mut path = Outline::default();
-    for (id, advance) in glyphs {
-        let start = path.0.len();
-        face.outline_glyph(id, &mut path);
-        let transform = zeno::Transform::scale(scale, -scale).then_translate(x, baseline);
-        for command in &mut path.0[start..] {
-            *command = command.transform(&transform);
-        }
-        x += advance;
+    Caption {
+        text,
+        size,
+        face: caption_face(bold),
     }
-    if !path.0.is_empty() {
-        paint(frame, clip, &path.0, color, 0.);
+    .draw(frame, clip, center, color);
+}
+
+/// A single line measured and painted using the same font advances.
+pub struct Caption<'a> {
+    text: &'a str,
+    size: i32,
+    face: &'static ttf_parser::Face<'static>,
+}
+
+impl<'a> Caption<'a> {
+    pub fn regular(text: &'a str, size: i32) -> Self {
+        static REGULAR: std::sync::LazyLock<ttf_parser::Face<'static>> =
+            std::sync::LazyLock::new(|| {
+                ttf_parser::Face::parse(possu_core::brand::harmony_regular(), 0)
+                    .expect("bundled HarmonyOS Sans SC")
+            });
+        Self {
+            text,
+            size,
+            face: &REGULAR,
+        }
+    }
+    pub fn bold(text: &'a str, size: i32) -> Self {
+        Self {
+            text,
+            size,
+            face: caption_face(true),
+        }
+    }
+    pub fn width(&self) -> i32 {
+        self.glyphs()
+            .map(|(_, advance)| advance)
+            .sum::<f32>()
+            .ceil() as i32
+    }
+    fn glyphs(&self) -> impl Iterator<Item = (ttf_parser::GlyphId, f32)> + Clone {
+        let face = self.face;
+        let scale = self.size as f32 / face.units_per_em() as f32;
+        self.text
+            .chars()
+            .filter_map(move |c| face.glyph_index(c))
+            .map(move |id| {
+                (
+                    id,
+                    face.glyph_hor_advance(id).unwrap_or_default() as f32 * scale,
+                )
+            })
+    }
+    pub fn draw(&self, frame: &mut impl Canvas, clip: Area, center: Point, color: u32) {
+        let Self { text, size, face } = *self;
+        let glyphs = self.glyphs();
+        let scale = size as f32 / face.units_per_em() as f32;
+        let mut x = center.x as f32 - glyphs.clone().map(|(_, advance)| advance).sum::<f32>() * 0.5;
+        let baseline = center.y as f32
+            + if text.is_ascii() {
+                (size as f32 * 0.365).round()
+            } else {
+                size as f32 * 0.38
+            };
+        let mut path = Outline::default();
+        for (id, advance) in glyphs {
+            let start = path.0.len();
+            face.outline_glyph(id, &mut path);
+            let transform = zeno::Transform::scale(scale, -scale).then_translate(x, baseline);
+            for command in &mut path.0[start..] {
+                *command = command.transform(&transform);
+            }
+            x += advance;
+        }
+        if !path.0.is_empty() {
+            paint(frame, clip, &path.0, color, 0.);
+        }
     }
 }
 

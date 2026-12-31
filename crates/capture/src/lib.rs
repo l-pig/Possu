@@ -10,6 +10,9 @@ pub mod measure;
 #[cfg(all(windows, feature = "overlay"))]
 pub mod modal;
 pub mod model;
+pub mod mosaic;
+#[cfg(feature = "ocr")]
+pub mod ocr;
 #[cfg(all(windows, feature = "overlay"))]
 pub mod overlay;
 #[cfg(all(windows, feature = "overlay"))]

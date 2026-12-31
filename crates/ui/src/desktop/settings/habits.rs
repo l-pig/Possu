@@ -261,11 +261,14 @@ pub(super) fn group_view(s: &Launcher, t: Theme, anim: &animation::State) -> El 
 
 #[test]
 fn mode_round_trip() {
-    assert_eq!(Preferences::decode("").learning, Mode::Off);
-    assert_eq!(Preferences::decode("learning=unknown").learning, Mode::Off);
+    assert_eq!(Preferences::decode(Profile::default()).learning, Mode::Off);
+    assert_eq!(
+        Preferences::decode(Profile::legacy("learning=unknown")).learning,
+        Mode::Off
+    );
     for (mode, _) in MODES {
-        let mut p = Preferences::decode("");
+        let mut p = Preferences::decode(Profile::default());
         p.learning = mode;
-        assert_eq!(Preferences::decode(&p.encode()).learning, mode);
+        assert_eq!(Preferences::decode(p.encode()).learning, mode);
     }
 }

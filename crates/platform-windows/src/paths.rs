@@ -18,10 +18,6 @@ pub fn legacy_dir() -> Option<PathBuf> {
     Some(local_data()?.join("Possu"))
 }
 
-pub fn preferences() -> Option<PathBuf> {
-    Some(config_dir()?.join("preferences.txt"))
-}
-
 pub fn pinned_apps() -> Option<PathBuf> {
     let base = PathBuf::from(std::env::var_os("APPDATA")?);
     base.is_absolute()

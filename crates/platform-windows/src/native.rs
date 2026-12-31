@@ -12,11 +12,13 @@ use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 #[cfg(test)]
 use {std::ptr::null, windows_sys::Win32::System::LibraryLoader::GetModuleHandleW};
 mod cursor;
+mod ocr;
 mod record;
 mod ruler;
 mod scroll;
 const RECORD_BUTTON: usize = SCROLL_BUTTON + 1;
-const UNDO_BUTTON: usize = RECORD_BUTTON + 1;
+const OCR_BUTTON: usize = RECORD_BUTTON + 1;
+const UNDO_BUTTON: usize = OCR_BUTTON + 1;
 const REDO_BUTTON: usize = UNDO_BUTTON + 1;
 const SCROLL_BUTTON: usize = RULER_BUTTON + 1;
 mod sampler;
@@ -50,6 +52,7 @@ enum Action {
     CopyDistance,
     Scroll,
     Record,
+    Ocr,
 }
 const ACTIONS: [Action; 6] = [
     Action::Undo,
@@ -80,6 +83,8 @@ struct Editor {
     sampler: Option<Sampler>,
     recorded: Option<std::path::PathBuf>,
     copied: Option<u32>,
+    ocr: ocr::Status,
+    results: Option<ocr::results::Results>,
     state: State,
     input: possu_capture::brush::Input,
     origin: Point,
@@ -110,6 +115,8 @@ impl Editor {
             sampler: None,
             recorded: None,
             copied: None,
+            ocr: ocr::Status::Idle,
+            results: None,
             state: State::new(bounds),
             input: Default::default(),
             origin,
@@ -291,6 +298,10 @@ impl Editor {
         );
         if chrome {
             draw::controls(self);
+            if matches!(self.ocr, ocr::Status::Working(_)) {
+                ocr::feedback(self);
+                return true;
+            }
             if self.state.drag.is_none()
                 || !self.state.chosen
                 || matches!(self.state.drag, Some(Drag::New(_) | Drag::Resize(..)))
@@ -298,6 +309,7 @@ impl Editor {
                 draw::loupe(self, cache.and_then(Option::as_mut))
             }
             draw::properties(self);
+            ocr::feedback(self);
             if let Some(color) = self.copied {
                 draw::copied(self, color);
             }
@@ -305,7 +317,13 @@ impl Editor {
                 && self.cursor_kind() == cursor::Kind::Eraser
                 && self.state.sel.contains(self.state.cursor)
             {
-                draw::eraser_ring(self);
+                draw::brush_ring(self, self.state.eraser_size, self.state.cursor);
+            } else if self.state.mosaic_brush
+                && self.state.tool == Some(Tool::Mosaic)
+                && (self.state.drag.is_none() || self.state.pending.is_some())
+                && self.cursor_kind() == cursor::Kind::Mosaic
+            {
+                draw::mosaic_ring(self);
             }
         }
         true
@@ -391,6 +409,9 @@ impl Editor {
                 }
                 self.state.finish_text(true);
                 let btn = draw::button(x);
+                if btn == OCR_BUTTON {
+                    return Some(Action::Ocr);
+                }
                 if btn == RECORD_BUTTON {
                     return Some(Action::Record);
                 }
@@ -412,6 +433,7 @@ impl Editor {
                 self.state.selected = None;
                 let i = btn - 1;
                 if i < TOOLS.len() {
+                    self.state.mosaic_brush = false;
                     self.state.tool = if self.state.tool == Some(TOOLS[i]) {
                         None
                     } else {
@@ -426,6 +448,23 @@ impl Editor {
                 && opts.contains(p)
             {
                 let x = self.state.logical(p.x - opts.l);
+                if tool == Tool::Mosaic {
+                    if let Some(i) = draw::mosaic_cells(self, opts)
+                        .iter()
+                        .position(|a| a.contains(p))
+                    {
+                        match i {
+                            0 | 1 => self.state.mosaic_brush = i == 1,
+                            _ if self.state.mosaic_brush => {
+                                self.state.mosaic_width = 2 * (i as i32 - 1)
+                            }
+                            _ => {}
+                        }
+                    }
+                    if self.state.mosaic_brush || x < draw::MOSAIC_MODES {
+                        return None;
+                    }
+                }
                 if tool == Tool::Eraser {
                     match x {
                         8..=149 => {
@@ -599,7 +638,9 @@ impl Editor {
                         t,
                         p,
                         self.state.active_color(),
-                        if t == Tool::Eraser {
+                        if t == Tool::Mosaic && self.state.mosaic_brush {
+                            self.state.mosaic_width
+                        } else if t == Tool::Eraser {
                             self.state.eraser_size
                         } else if t.numeric_width() || t.brush() {
                             self.state.property(true) as i32
@@ -608,6 +649,7 @@ impl Editor {
                         },
                     );
                     mark.dpi = self.state.dpi;
+                    mark.mosaic_brush = t == Tool::Mosaic && self.state.mosaic_brush;
                     if t.brush() {
                         mark.start_brush(self.input, self.state.brush_settings().flex);
                     }
@@ -741,6 +783,9 @@ impl Editor {
         if !self.state.chosen {
             return None;
         }
+        if k == KeyCode::KeyW {
+            return Some(Action::Ocr);
+        }
         if k == KeyCode::KeyG {
             return Some(Action::Record);
         }
@@ -765,6 +810,13 @@ impl Editor {
         }
         if let Some(tool) = possu_capture::keyboard::tool(k) {
             self.state.selected = None;
+            if tool == Tool::Mosaic {
+                self.state.mosaic_brush = if self.state.tool == Some(tool) {
+                    !self.state.mosaic_brush
+                } else {
+                    self.input.shift
+                };
+            }
             self.state.tool = Some(tool);
             return None;
         }

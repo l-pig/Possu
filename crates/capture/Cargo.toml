@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
+ocr = ["dep:pure-onnx-ocr", "dep:image"]
 overlay = ["dep:cpui-render", "screen", "dep:winit", "dep:softbuffer"]
 screen = ["dep:deskwing", "dep:fast_image_resize"]
 
@@ -15,6 +16,8 @@ softbuffer = { version = "0.4", default-features = false, optional = true }
 deskwing = { version = "=0.3.0", default-features = false, features = ["capture"], optional = true }
 
 [dependencies]
+pure-onnx-ocr = { version = "=0.3.2", optional = true }
+image = { version = "0.25", default-features = false, optional = true }
 # deskwing captures RGBA8 exclusively. Avoid linking kernels for other pixel formats.
 fast_image_resize = { version = "6.2", features = ["only_u8x4"], optional = true }
 zeno = "0.3.3"

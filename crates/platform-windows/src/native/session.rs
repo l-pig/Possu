@@ -13,6 +13,7 @@ pub(super) struct Session<'a> {
     layer: Option<Layer>,
     step_bounds: Option<Area>,
     preview: Option<possu_capture::brush::Preview>,
+    mosaic: Option<(Surface, possu_capture::mosaic::Preview)>,
     dirty: bool,
     preedit: Option<(String, Option<usize>)>,
 }
@@ -29,9 +30,36 @@ impl<'a> Session<'a> {
             layer: None,
             step_bounds: None,
             preview: None,
+            mosaic: None,
             dirty: true,
             preedit: None,
         }
+    }
+    fn redraw_mosaic(&mut self) -> Option<Area> {
+        let e = &mut self.editor;
+        let first = self.mosaic.is_none();
+        if first {
+            // Reuse the committed crop, isolated from the border and other editor chrome.
+            let pending = e.state.pending.take();
+            e.render_scene(true, Some(&mut self.layer));
+            e.state.pending = pending;
+            self.mosaic = self.layer.take().map(|l| (l.image, Default::default()));
+        }
+        let Some((crop, preview)) = &mut self.mosaic else {
+            e.render(true);
+            return None;
+        };
+        let sel = e.state.sel;
+        let local =
+            preview.append_crop(crop, pt(sel.l, sel.t), e.state.pending.as_ref().unwrap())?;
+        let damage = area(sel.l + local.l, sel.t + local.t, local.w(), local.h());
+        if draw::overlaps_badge(e, damage) || !e.frame.copy(crop, local, damage.l, damage.t) {
+            e.render(true);
+        } else {
+            draw::repair_border(e, damage);
+            draw::mosaic_ring(e);
+        }
+        (!first).then_some(damage)
     }
     fn redraw_step(&mut self) -> Option<Area> {
         let e = &mut self.editor;
@@ -138,6 +166,14 @@ impl Client for Session<'_> {
         if !std::mem::take(&mut self.dirty) {
             return None;
         }
+        if self.editor.results.is_some() {
+            self.render();
+            if let Some(mut results) = self.editor.results.take() {
+                results.draw(self.editor);
+                self.editor.results = Some(results);
+            }
+            return None;
+        }
         if let Some(draw::StepHover::Visible(a, background)) =
             self.layer.as_mut().and_then(|l| l.hover.as_mut())
         {
@@ -157,6 +193,16 @@ impl Client for Session<'_> {
             && self.editor.copied.is_none()
         {
             return self.redraw_step();
+        }
+        if self
+            .editor
+            .state
+            .pending
+            .as_ref()
+            .is_some_and(|m| m.mosaic_brush)
+            && self.editor.copied.is_none()
+        {
+            return self.redraw_mosaic();
         }
         self.step_bounds = None;
         let e = &mut self.editor;
@@ -229,6 +275,78 @@ impl Client for Session<'_> {
     }
     fn input(&mut self, input: Input) -> bool {
         let e = &mut self.editor;
+        use ocr::Status;
+        if ocr::results::handle(e, &input) {
+            if matches!(
+                input,
+                Input::Pointer(Button::Down | Button::Double, ..) | Input::Key(..)
+            ) {
+                match e.ocr {
+                    Status::CopiedAll => {
+                        self.deadline = Some(Instant::now() + Duration::from_millis(1200))
+                    }
+                    Status::Notice(_) => {
+                        self.deadline = Some(Instant::now() + Duration::from_secs(2))
+                    }
+                    _ => {}
+                }
+            }
+            self.dirty = true;
+            self.layer = None;
+            return true;
+        }
+        match &e.ocr {
+            Status::Working(job) if !matches!(input, Input::Modifiers(_)) => {
+                match input {
+                    Input::Key(KeyCode::Escape, false) => {
+                        // Only this event loop owns clipboard writes. Dropping the
+                        // handle also discards a result racing with cancellation.
+                        e.ocr = Status::Idle;
+                        self.deadline = None;
+                    }
+                    Input::Timeout if job.is_finished() => {
+                        let Status::Working(job) = std::mem::replace(&mut e.ocr, Status::Idle)
+                        else {
+                            unreachable!()
+                        };
+                        e.ocr = Status::publish(
+                            e,
+                            job.join().unwrap_or(Err(ocr::FAILED)),
+                            crate::clipboard::copy,
+                        );
+                        let ms = if matches!(e.ocr, Status::Copied(_)) {
+                            3500
+                        } else {
+                            2000
+                        };
+                        self.deadline = Some(Instant::now() + Duration::from_millis(ms));
+                    }
+                    Input::Timeout => {
+                        self.deadline = Some(Instant::now() + Duration::from_millis(40));
+                        return true;
+                    }
+                    _ => return true,
+                }
+                self.dirty = true;
+                self.layer = None;
+                return true;
+            }
+            // Clear feedback and dispatch the same event to the editor.
+            Status::CopiedAll | Status::Copied(_) | Status::Notice(_)
+                if matches!(
+                    input,
+                    Input::Timeout
+                        | Input::Key(..)
+                        | Input::Shortcut
+                        | Input::Wheel(_)
+                        | Input::Pointer(Button::Down | Button::Double | Button::Right, ..)
+                ) =>
+            {
+                e.ocr = Status::Idle;
+                self.deadline = None;
+            }
+            _ => {}
+        }
         let mut action = None;
         let motion = matches!(input, Input::Pointer(Button::Move, ..));
         let press = matches!(input, Input::Pointer(Button::Down, ..));
@@ -361,7 +479,8 @@ impl Client for Session<'_> {
                     if !matches!(input, Input::Key(_, true)) && e.state.drag.is_none() {
                         e.show_pointer = !e.show_pointer;
                     }
-                } else if let Input::Key(key, _) = input
+                } else if let Input::Key(key, repeat) = input
+                    && !(repeat && key == KeyCode::KeyM)
                     && !self.mods.alt_key()
                     && !self.mods.super_key()
                 {
@@ -381,6 +500,7 @@ impl Client for Session<'_> {
                 e.state.history.redo();
             }
             Some(op @ (Action::Scroll | Action::Record | Action::Cancel)) => {
+                e.results = None;
                 e.state.finish();
                 self.outcome = Some(op);
                 return false;
@@ -418,6 +538,17 @@ impl Client for Session<'_> {
                     alert("无法复制色值")
                 }
             }
+            Some(Action::Ocr) => {
+                e.results = None;
+                e.copied = None;
+                e.ocr = ocr::start(e);
+                let ms = if matches!(e.ocr, Status::Working(_)) {
+                    40
+                } else {
+                    2000
+                };
+                self.deadline = Some(Instant::now() + Duration::from_millis(ms));
+            }
             Some(Action::Copy) => {
                 e.state.finish();
                 if !e.render(false) {
@@ -448,6 +579,10 @@ impl Client for Session<'_> {
             }
             None => {}
         }
+        if e.results.as_ref().is_some_and(|results| results.stale(e)) {
+            e.results = None;
+            self.layer = None;
+        }
         // Only motion over an unchanged selection and the start of a new
         // draft leave the committed background intact.
         if let Some(layer) = &mut self.layer
@@ -469,6 +604,7 @@ impl Client for Session<'_> {
         // A release and the next press may arrive before the next redraw.
         if !matches!(e.state.drag, Some(Drag::Draw)) {
             self.preview = None;
+            self.mosaic = None;
         }
         self.dirty = true;
         true
@@ -521,8 +657,9 @@ mod tests {
     use super::*;
     #[test]
     fn partial_frames_match_full_frames() {
-        for tool in [Tool::Pen, Tool::Highlighter] {
+        for tool in [Tool::Pen, Tool::Highlighter, Tool::Mosaic] {
             let mut editor = super::super::tests::sample();
+            editor.state.mosaic_brush = tool == Tool::Mosaic;
             editor.state.tool = Some(tool);
             let mut session = Session::new(&mut editor);
             let mut prior = session.frame().to_vec();

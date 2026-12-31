@@ -13,7 +13,7 @@ sha2 = "0.10"
 rqrr = {version="0.10",default-features=false}
 image = {version="0.25",default-features=false,features=["png","jpeg","ico"]}
 possu-plugins = {path="../plugins"}
-possu-core = { workspace = true, features = ["fonts"] }
+possu-core = { workspace = true, features = ["fonts", "preferences"] }
 possu-platform = { workspace = true, features = ["desktop-core"] }
 possu-files.workspace = true
 possu-preview.workspace = true

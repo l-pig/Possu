@@ -1,5 +1,6 @@
 //! L-Pig pressure curves and brush stamps. All input distances are logical pixels.
 use crate::{model::*, raster::Canvas};
+mod mouse;
 
 #[derive(Default, Clone, Copy)]
 pub struct Input {
@@ -39,6 +40,7 @@ impl Tool {
 }
 #[derive(Default)]
 struct Progress {
+    mouse: mouse::Filter,
     count: usize,
     pressure: f32,
     alpha: f32,
@@ -82,6 +84,16 @@ impl Mark {
     }
 
     fn stamps(&self, state: &mut Progress, mut stamp: impl FnMut(f32, f32, f32, bool)) -> f32 {
+        if self.tool == Tool::Pen
+            && self.samples.len() == self.path.len()
+            && self
+                .samples
+                .first()
+                .is_some_and(|s| s.input.pressure.is_none())
+        {
+            mouse::stamps(self, state, stamp);
+            return 1.;
+        }
         let marker = self.tool == Tool::Highlighter;
         let (lo, hi) = self.limits();
         let scale = self.dpi as f32 / 96.;
@@ -91,6 +103,7 @@ impl Mark {
             mut alpha,
             mut prev,
             mut before,
+            ..
         } = *state;
         if count == 0 {
             pressure = if marker { 0.45 } else { 0.35 };
@@ -158,6 +171,7 @@ impl Mark {
         }
         *state = Progress {
             count: self.path.len(),
+            mouse: Default::default(),
             pressure,
             alpha,
             prev,
@@ -347,7 +361,7 @@ pub fn draw_with_cut(
 }
 
 /// One append-only stroke on a stable background. Drop when the stroke ends.
-/// Only the provisional half-segment is undone as the pen changes direction.
+/// Only the provisional tip is undone as the pen changes direction.
 /// Marker opacity depends on the last pressure, so retain coverage and original
 /// RGB for the touched pixels and re-tint them without replaying geometry.
 #[derive(Default)]
@@ -450,19 +464,30 @@ mod tests {
             r: 58,
             b: 59,
         };
-        for tool in [Tool::Pen, Tool::Highlighter] {
+        for (tool, hardware) in [
+            (Tool::Pen, false),
+            (Tool::Pen, true),
+            (Tool::Highlighter, false),
+            (Tool::Highlighter, true),
+        ] {
             for batch in [1, 4, 13] {
                 let mut preview = Preview::default();
                 let mut live = Frame([0xc8d3da; 4096]);
                 let mut m = Mark::new(tool, pt(13, 18), 0x4599cd, 6);
-                m.start_brush(Input::default(), 10);
+                m.start_brush(
+                    Input {
+                        pressure: hardware.then_some(0.2),
+                        ..Default::default()
+                    },
+                    10,
+                );
                 for step in 0..20 {
                     for i in step * batch..(step + 1) * batch {
                         m.brush_to(
                             pt(i * 19 % 64, i * 43 % 64),
                             Input {
                                 time_ms: i as u32 * 4,
-                                pressure: Some((i % 9 + 1) as f32 / 10.),
+                                pressure: hardware.then_some((i % 9 + 1) as f32 / 10.),
                                 shift: i % 7 == 0,
                             },
                         );

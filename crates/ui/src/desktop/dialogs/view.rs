@@ -2,7 +2,7 @@ use super::super::{
     brand,
     icons::*,
     ui::{Theme, native_theme, rgb},
-    widgets::{Icon, draw_picker_icon as draw_icon},
+    widgets::{Icon, draw_picker_icon as draw_icon, fixed_title_bar},
 };
 use super::*;
 use cpui::{Align, Color, FontWeight, Key, Response, Style, Ui};
@@ -230,9 +230,8 @@ impl Picker {
         let enter = ui.key_pressed(Key::Enter);
 
         ui.container(row(47.).px(16).gap(6)).children(|ui| {
-            ui.container(Style::row().fill().items_center().gap(10))
-                .drag_window()
-                .children(|ui| {
+            fixed_title_bar(ui, Style::row().fill().items_center().gap(10)).children_with_response(
+                |ui| {
                     ui.container(
                         centered()
                             .size(28, 28)
@@ -246,7 +245,8 @@ impl Picker {
                         .text_color(t.ink)
                         .text_size(15)
                         .font_weight(FontWeight::SEMIBOLD);
-                });
+                },
+            );
             if ui
                 .container(Style::row().items_center().gap(6).h(32).px(10).rounded(8))
                 .hover(|s| s.bg(t.line.mix(t.bg, 0.6)))
@@ -904,7 +904,7 @@ fn show_dialog(
                         .border(1, t.line),
                 )
                 .children(|ui| {
-                    ui.container(row(36.)).drag_window().children(|ui| {
+                    fixed_title_bar(ui, row(36.)).children_with_response(|ui| {
                         mark(ui, self.warning, t.dark);
                         ui.text(if self.warning {
                             "操作提醒"

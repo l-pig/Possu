@@ -10,10 +10,12 @@ const PIN_KEY: usize = 8;
 pub(super) const DIRECT_START: usize = PIN_KEY + 1;
 use super::{icons::*, ui::*};
 
+use possu_core::preferences::Profile;
 use std::{collections::HashSet, fs, io};
 
 #[derive(Default)]
 pub(super) struct Preferences {
+    pub(super) load_failed: bool,
     pub(super) keys: Vec<String>,
     pub(super) direct: Vec<PathBuf>,
     pub(super) disabled_keys: [bool; 4],
@@ -34,8 +36,8 @@ pub(super) struct Preferences {
     pub(super) manual: bool,
 }
 
-fn file() -> io::Result<PathBuf> {
-    possu_platform::paths::preferences().ok_or_else(|| io::ErrorKind::NotFound.into())
+fn config_dir() -> io::Result<PathBuf> {
+    possu_platform::paths::config_dir().ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
 fn show_font_license(s: &mut Launcher, _: &mut Tx) {
@@ -46,7 +48,7 @@ fn show_font_license(s: &mut Launcher, _: &mut Tx) {
             ));
         }
         let license = possu_core::asset_text!("assets/fonts/harmonyos-sans/LICENSE.txt");
-        let path = file()?.with_file_name("HarmonyOS-Sans-LICENSE.txt");
+        let path = config_dir()?.join("HarmonyOS-Sans-LICENSE.txt");
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(&path, license.trim_end_matches('\0'))?;
         Ok(system::shell_open(&path))
@@ -58,12 +60,17 @@ fn show_font_license(s: &mut Launcher, _: &mut Tx) {
 
 impl Preferences {
     pub(super) fn load() -> Self {
-        let data = if crate::visual() {
-            String::new()
-        } else {
-            file().and_then(fs::read_to_string).unwrap_or_default()
-        };
-        Self::decode(&data)
+        if crate::visual() {
+            return Self::decode(Profile::default());
+        }
+        match config_dir().and_then(|root| Profile::load(&root)) {
+            Ok(profile) => Self::decode(profile),
+            Err(_) => {
+                let mut prefs = Self::decode(Profile::default());
+                prefs.load_failed = true;
+                prefs
+            }
+        }
     }
 
     // Pins register their own restore key only while passing clicks through.
@@ -73,7 +80,7 @@ impl Preferences {
             .chain(DIRECT_START..self.keys.len())
     }
 
-    fn decode(data: &str) -> Self {
+    fn decode(profile: Profile) -> Self {
         let mut prefs = Self {
             keys: [
                 "Alt+Space",
@@ -96,64 +103,46 @@ impl Preferences {
             tray: true,
             ..Self::default()
         };
-        for line in data.lines() {
-            if let Some((kind, value)) = line.split_once('=') {
-                match kind {
-                    "theme" => prefs.theme = value.parse::<usize>().unwrap_or(0).min(2),
-                    "tray" => prefs.tray = value == "true",
-                    "hide" => prefs.hide_blur = value == "true",
-                    "learning" => {
-                        prefs.learning = match value {
-                            "active" => learning::Mode::Active,
-                            "paused" => learning::Mode::Paused,
-                            _ => learning::Mode::Off,
-                        }
+        for (kind, value) in profile.settings {
+            match kind.as_str() {
+                "theme" => prefs.theme = value.parse::<usize>().unwrap_or(0).min(2),
+                "tray" => prefs.tray = value == "true",
+                "hide" => prefs.hide_blur = value == "true",
+                "learning" => {
+                    prefs.learning = match value.as_str() {
+                        "active" => learning::Mode::Active,
+                        "paused" => learning::Mode::Paused,
+                        _ => learning::Mode::Off,
                     }
-                    "auto_clipboard" => prefs.auto_clipboard = value == "true",
-                    "standby" => prefs.standby = value == "true",
-                    "release_search" => prefs.release_search = value == "true",
-                    "unload_idle" => prefs.unload_idle = value == "true",
-                    "low_memory" => prefs.low_memory = value == "true",
-                    "direct" => {
-                        if let Some((key, path)) = value.split_once('|') {
-                            prefs.keys.push(key.into());
-                            prefs.direct.push(path.into());
-                        }
-                    }
-                    "key" => {
-                        if let Some((idx, key)) = value.split_once('|')
-                            && let Ok(i @ 0..=PIN_KEY) = idx.parse::<usize>()
-                            && {
-                                #[cfg(feature = "windows-integration")]
-                                {
-                                    i != PIN_KEY || pin_shortcut::check(key, false).is_ok()
-                                }
-                                #[cfg(not(feature = "windows-integration"))]
-                                {
-                                    true
-                                }
-                            }
-                        {
-                            prefs.keys[i] = key.into();
-                        }
-                    }
-                    "off" => {
-                        if let Ok(i @ 0..=3) = value.parse::<usize>() {
-                            prefs.disabled_keys[i] = true;
-                        }
-                    }
-                    "disabled" => {
-                        prefs.disabled.insert(value.into());
-                    }
-                    "extra" => prefs.extra.push(value.into()),
-                    "rule" => prefs.rules.push(value.into()),
-                    "manual" => prefs.manual = value == "true",
-                    "compact" => prefs.compact = value == "true",
-                    "keep" => prefs.keep_query = value == "true",
-                    _ => {}
                 }
+                "auto_clipboard" => prefs.auto_clipboard = value == "true",
+                "standby" => prefs.standby = value == "true",
+                "release_search" => prefs.release_search = value == "true",
+                "unload_idle" => prefs.unload_idle = value == "true",
+                "low_memory" => prefs.low_memory = value == "true",
+                "manual" => prefs.manual = value == "true",
+                "compact" => prefs.compact = value == "true",
+                "keep" => prefs.keep_query = value == "true",
+                _ => {}
             }
         }
+        for (i, key) in profile.keys.into_iter().enumerate() {
+            if let Some(key) = key {
+                #[cfg(feature = "windows-integration")]
+                if i == PIN_KEY && pin_shortcut::check(&key, false).is_err() {
+                    continue;
+                }
+                prefs.keys[i] = key;
+            }
+        }
+        prefs.disabled_keys = profile.disabled_keys;
+        for (key, path) in profile.direct {
+            prefs.keys.push(key);
+            prefs.direct.push(path);
+        }
+        prefs.extra = profile.extra;
+        prefs.disabled = profile.disabled;
+        prefs.rules = profile.rules;
         prefs
     }
 
@@ -161,54 +150,51 @@ impl Preferences {
         if crate::visual() {
             return Ok(());
         }
-        let path = file()?;
-        fs::create_dir_all(path.parent().unwrap())?;
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, self.encode())?;
-        fs::rename(tmp, path)
+        // Never write defaults over an unreadable profile after a transient load failure.
+        if self.load_failed {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.encode().save(&config_dir()?)
     }
 
-    fn encode(&self) -> String {
-        let mut data = format!("keep={}\ncompact={}\n", self.keep_query, self.compact);
-        data.push_str(&format!("low_memory={}\n", self.low_memory));
-        data.push_str(match self.learning {
-            learning::Mode::Active => "learning=active\n",
-            learning::Mode::Paused => "learning=paused\n",
-            learning::Mode::Off => "learning=off\n",
-        });
-        data.push_str(&format!("auto_clipboard={}\n", self.auto_clipboard));
-        data.push_str(&format!("standby={}\n", self.standby));
-        data.push_str(&format!("release_search={}\n", self.release_search));
-        data.push_str(&format!("unload_idle={}\n", self.unload_idle));
-        data.push_str(&format!("manual={}\n", self.manual));
-        data.push_str(&format!(
-            "theme={}\ntray={}\nhide={}\n",
-            self.theme, self.tray, self.hide_blur
-        ));
-        for (i, k) in self.keys.iter().take(DIRECT_START).enumerate() {
-            data.push_str(&format!("key={i}|{k}\n"));
+    fn encode(&self) -> Profile {
+        let learning = match self.learning {
+            learning::Mode::Active => "active",
+            learning::Mode::Paused => "paused",
+            learning::Mode::Off => "off",
+        };
+        Profile {
+            settings: [
+                ("keep", self.keep_query.to_string()),
+                ("compact", self.compact.to_string()),
+                ("low_memory", self.low_memory.to_string()),
+                ("learning", learning.into()),
+                ("auto_clipboard", self.auto_clipboard.to_string()),
+                ("standby", self.standby.to_string()),
+                ("release_search", self.release_search.to_string()),
+                ("unload_idle", self.unload_idle.to_string()),
+                ("manual", self.manual.to_string()),
+                ("theme", self.theme.to_string()),
+                ("tray", self.tray.to_string()),
+                ("hide", self.hide_blur.to_string()),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v))
+            .collect(),
+            keys: std::array::from_fn(|i| self.keys.get(i).cloned()),
+            disabled_keys: self.disabled_keys,
+            direct: self
+                .keys
+                .iter()
+                .skip(DIRECT_START)
+                .zip(&self.direct)
+                .filter(|(k, _)| !k.is_empty())
+                .map(|(k, p)| (k.clone(), p.clone()))
+                .collect(),
+            extra: self.extra.clone(),
+            disabled: self.disabled.clone(),
+            rules: self.rules.clone(),
         }
-        for (i, off) in self.disabled_keys.iter().enumerate() {
-            if *off {
-                data.push_str(&format!("off={i}\n"));
-            }
-        }
-        for (k, p) in self.keys.iter().skip(DIRECT_START).zip(&self.direct) {
-            if k.is_empty() {
-                continue;
-            }
-            data.push_str(&format!("direct={k}|{}\n", p.display()));
-        }
-        for p in &self.extra {
-            data.push_str(&format!("extra={}\n", p.display()));
-        }
-        for p in &self.disabled {
-            data.push_str(&format!("disabled={}\n", p.display()));
-        }
-        for rule in &self.rules {
-            data.push_str(&format!("rule={rule}\n"));
-        }
-        data
     }
 }
 
@@ -381,23 +367,65 @@ fn symbol(g: &'static Icon, t: Theme) -> El {
         .fill(t.selected)
         .child(icon(g, 18.).color(t.accent))
 }
+fn running_badge(t: Theme) -> El {
+    let emerald = rgb(0x10b981);
+    let mint = rgb(0x34d399);
+    let (bg, border, ink, dot, halo) = if t.dark {
+        (
+            emerald.alpha(0.14),
+            mint.alpha(0.28),
+            mint,
+            mint,
+            mint.alpha(0.22),
+        )
+    } else {
+        (
+            rgb(0xecfdf5),
+            rgb(0xa7f3d0),
+            rgb(0x047857),
+            emerald,
+            emerald.alpha(0.18),
+        )
+    };
+    // The 2px halo extends into the dot's 8px inset and 6px text gap.
+    row().center_y().child(
+        row()
+            .h(18.)
+            .px(7.)
+            .gap(4.)
+            .center_y()
+            .radius(9.)
+            .fill(bg)
+            .border(1., border)
+            .child(
+                el().size(10., 10.)
+                    .radius(5.)
+                    .center()
+                    .fill(halo)
+                    .child(el().size(6., 6.).radius(3.).fill(dot)),
+            )
+            .child(label("运行中", 11.5, 500., ink)),
+    )
+}
+
 fn index_page(s: &Launcher, t: Theme, mut pane: El, anim: &animation::State) -> El {
+    let value = |text: &str| label(text, 15., 650., t.ink);
     let engine = if s.index_asleep {
-        "●  索引已释放"
+        value("●  索引已释放")
     } else if s.deferred {
         if cfg!(feature = "windows-integration") {
-            "●  全盘按需加载"
+            value("●  全盘按需加载")
         } else {
-            "●  目录按需加载"
+            value("●  目录按需加载")
         }
     } else if s.loading {
-        "●  正在加载索引"
+        value("●  正在加载索引")
     } else if s.watch_incomplete {
-        "部分变更需按 F5 刷新"
+        value("部分变更需按 F5 刷新")
     } else if !s.ntfs.is_empty() || s.watcher.is_some() {
-        "●  运行中"
+        running_badge(t)
     } else {
-        "手动刷新"
+        value("手动刷新")
     };
     let mut stats = anim.row(0, 0, row()).w_full().gap(10.);
     for (name, value, hint) in [
@@ -407,18 +435,20 @@ fn index_page(s: &Launcher, t: Theme, mut pane: El, anim: &animation::State) -> 
             } else {
                 "已索引项目"
             },
-            resources::number(s.counts.values().sum()),
+            value(&resources::number(s.counts.values().sum())),
             "按当前启用范围统计",
         ),
-        ("最近更新时间", s.updated.clone(), "本地时间"),
+        ("最近更新时间", value(&s.updated), "本地时间"),
         (
             "上次索引耗时",
-            s.scan_ms
-                .map(|ms| format!("{ms} ms"))
-                .unwrap_or_else(|| "—".into()),
+            value(
+                &s.scan_ms
+                    .map(|ms| format!("{ms} ms"))
+                    .unwrap_or_else(|| "—".into()),
+            ),
             "扫描与加载",
         ),
-        ("本地引擎状态", engine.into(), "按 F5 刷新索引"),
+        ("本地引擎状态", engine, "按 F5 刷新索引"),
     ] {
         stats = stats.child(
             t.surface()
@@ -427,7 +457,7 @@ fn index_page(s: &Launcher, t: Theme, mut pane: El, anim: &animation::State) -> 
                 .padding(11.)
                 .gap(3.)
                 .child(t.small(name))
-                .child(label(value, 15., 650., t.ink))
+                .child(value)
                 .child(t.small(hint)),
         );
     }
@@ -1471,8 +1501,9 @@ pub(super) fn view(s: &Launcher, section: usize, t: Theme, anim: &mut animation:
 #[test]
 #[cfg(feature = "windows-integration")]
 fn pin_shortcut_preserves_direct_bindings() {
-    let mut prefs =
-        Preferences::decode("key=7|Ctrl+Alt+S\ndirect=F7|C:/Demo.exe\ndirect=F8|C:/Files");
+    let mut prefs = Preferences::decode(Profile::legacy(
+        "key=7|Ctrl+Alt+S\ndirect=F7|C:/Demo.exe\ndirect=F8|C:/Files",
+    ));
     assert_eq!(prefs.keys[PIN_KEY], pin_shortcut::DEFAULT);
     assert_eq!(prefs.keys[DIRECT_START..], ["F7", "F8"]);
     #[cfg(feature = "screen-tools")]
@@ -1482,8 +1513,40 @@ fn pin_shortcut_preserves_direct_bindings() {
     prefs.keys[7] = "9".into();
     for key in ["K", "`"] {
         prefs.keys[PIN_KEY] = key.into();
-        let saved = Preferences::decode(&prefs.encode());
+        let saved = Preferences::decode(prefs.encode());
         assert_eq!(saved.keys, prefs.keys);
         assert_eq!(saved.direct, prefs.direct);
     }
+}
+
+#[test]
+fn sqlite_preferences_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let text = "theme=2\nkeep=true\nhide=true\ntray=false\ncompact=true\nlow_memory=true\nlearning=paused\nauto_clipboard=true\nmanual=true\nstandby=false\nrelease_search=false\nunload_idle=true\nkey=0|\noff=2\nkey=7|Alt+S\nkey=8|Ctrl+F9\ndirect=F6|D:/目录\nextra=D:/A\ndisabled=D:/B\nrule=*.log\n";
+    fs::write(root.join("preferences.txt"), text).unwrap();
+    let mut prefs = Preferences::decode(Profile::load(root).unwrap());
+    assert!(prefs.keep_query && prefs.compact && prefs.low_memory && prefs.hide_blur);
+    assert!(prefs.disabled_keys[2] && prefs.unload_idle && prefs.auto_clipboard && prefs.manual);
+    assert!(!prefs.standby && !prefs.release_search && !prefs.tray);
+    assert_eq!(prefs.learning, learning::Mode::Paused);
+    assert_eq!(prefs.keys[0], "");
+    assert_eq!(prefs.keys[7], "Alt+S");
+    assert_eq!(prefs.keys[PIN_KEY], "Ctrl+F9");
+    assert_eq!(prefs.keys[DIRECT_START], "F6");
+    prefs.theme = 1;
+    prefs.keys[PIN_KEY] = "Ctrl+F8".into();
+    prefs.encode().save(root).unwrap();
+    let saved = Preferences::decode(Profile::load(root).unwrap());
+    assert_eq!(saved.encode(), prefs.encode());
+    assert_eq!(
+        possu_core::preferences::shortcut(root, PIN_KEY)
+            .unwrap()
+            .unwrap(),
+        "Ctrl+F8"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("preferences.txt")).unwrap(),
+        text
+    );
 }

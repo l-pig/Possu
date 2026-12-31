@@ -111,6 +111,30 @@ impl Layout {
             h,
         )
     }
+    // Coordinates relative to the image, so moving across the safe margin
+    // invalidates the translated layer even when the toolbar hasn't moved.
+    fn marker(self) -> (Area, bool) {
+        let a = self.image;
+        let s = self.screen;
+        let d = |n| self.px(n);
+        let inside = a.l < s.l + d(24) || a.t < s.t + d(24);
+        let (x, y) = if inside {
+            (d(6), d(6))
+        } else {
+            (-d(11), -d(11))
+        };
+        let size = d(22);
+        let fit = |pos: i32, start: i32, end: i32| pos.clamp(start, (end - size).max(start));
+        (
+            area(
+                fit(a.l + x, s.l, s.r) - a.l,
+                fit(a.t + y, s.t, s.b) - a.t,
+                size,
+                size,
+            ),
+            inside,
+        )
+    }
     fn zoom(self, p: Point, w: i32, h: i32) -> Area {
         let a = self.image;
         let offset = |n: i32, old: i32, new: i32| {
@@ -130,6 +154,23 @@ fn local(a: Area, origin: Area) -> Area {
 fn over(bg: u32, color: u32, alpha: u32) -> u32 {
     let a = alpha + ((bg >> 24) * (255 - alpha) + 127) / 255;
     (a << 24) | raster::blend(bg, color, alpha)
+}
+
+// Keep the permanent marker and the transient toolbar on the same vector artwork.
+fn pin_glyph(size: i32, mut put: impl FnMut(i32, i32, u32)) {
+    let icon = "M9.8 2.2L13.8 6.2L12.4 7.6L11.2 7.2L8.6 9.8L9.2 12.2L7.8 13.6L5.4 11.2L2.4 14.2L1.8 13.6L4.8 10.6L2.4 8.2L3.8 6.8L6.2 7.4L8.8 4.8L8.4 3.6Z";
+    let scale = size as f32 / 16.;
+    let (mask, pos) = zeno::Mask::new(icon)
+        .transform(Some(zeno::Transform::scale(scale, scale)))
+        .render();
+
+    for (i, v) in mask.into_iter().enumerate() {
+        put(
+            pos.left + i as i32 % pos.width as i32,
+            pos.top + i as i32 / pos.width as i32,
+            v as u32,
+        );
+    }
 }
 
 fn badge(
@@ -178,18 +219,10 @@ fn badge(
     }
     label(&mut tile, text, title, d(11), 0xe11d74);
     if mode == Mode::Normal {
-        let icon = "M9.8 2.2L13.8 6.2L12.4 7.6L11.2 7.2L8.6 9.8L9.2 12.2L7.8 13.6L5.4 11.2L2.4 14.2L1.8 13.6L4.8 10.6L2.4 8.2L3.8 6.8L6.2 7.4L8.8 4.8L8.4 3.6Z";
-        let scale = d(12) as f32 / 16.;
-        let (mask, pos) = zeno::Mask::new(icon)
-            .transform(Some(zeno::Transform::scale(scale, scale)))
-            .render();
-        let icon_pixels = tile.pixels();
-        for (i, v) in mask.iter().enumerate() {
-            let x = d(9) + pos.left + i as i32 % pos.width as i32;
-            let y = d(6) + pos.top + i as i32 / pos.width as i32;
-            icon_pixels[(y * a.w() + x) as usize] =
-                raster::blend(0x1e293b, possu_core::brand::CAPTURE_ON_DARK, *v as u32);
-        }
+        pin_glyph(d(12), |x, y, alpha| {
+            tile.data[((d(6) + y) * a.w() + d(9) + x) as usize] =
+                raster::blend(0x1e293b, possu_core::brand::CAPTURE_ON_DARK, alpha);
+        });
         label(
             &mut tile,
             area(d(25), -d(1), d(32), a.h()),
@@ -290,6 +323,94 @@ fn shadow(frame: &mut Surface, a: Area, clip: Area, dy: i32, sigma: i32, opacity
             paint(left, right);
         }
     }
+}
+
+fn marker(frame: &mut Surface, layout: Layout, content: Area, toolbar_opacity: u32, mode: Mode) {
+    use possu_core::brand::{BRAND, CAPTURE_FOCUS};
+    let d = |n| layout.px(n);
+    let (offset, inset) = layout.marker();
+    let n = offset.w();
+    let a = area(content.l + offset.l, content.t + offset.t, n, n);
+    if a.l < 0 || a.t < 0 || a.r > frame.w || a.b > frame.h {
+        return;
+    }
+    let tag = local(layout.badge(), layout.image);
+    let crowded = layout.image.w() < d(210)
+        || (offset.r + d(8) > tag.l && offset.l < tag.r && offset.b > tag.t && offset.t < tag.b);
+    let opacity = if crowded { 255 - toolbar_opacity } else { 255 };
+    if opacity == 0 {
+        return;
+    }
+    let through = mode == Mode::Through;
+    if !inset && !through {
+        shadow(frame, a, content, d(2), d(3), 0.12 * opacity as f32);
+    }
+    // Sample the displayed corner, not the desktop behind the transparent window.
+    let mut light = 0u32;
+    let mut count = 0;
+    for y in content.t.max(0)..(content.t + n).min(content.b).min(frame.h) {
+        for x in content.l.max(0)..(content.l + n).min(content.r).min(frame.w) {
+            let c = frame.data[(y * frame.w + x) as usize];
+            light += ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
+            count += 1;
+        }
+    }
+    let dark = light < count * 1280 && !through;
+    let fill = if through {
+        0xfff0f7
+    } else if dark {
+        0x1e293b
+    } else {
+        0xffffff
+    };
+    let glyph = if dark { BRAND } else { CAPTURE_FOCUS };
+    let mut path = Vec::new();
+    let r = d(6) as f32;
+    path.add_round_rect((0., 0.), n as f32, n as f32, r, r);
+    let (mask, _) = zeno::Mask::new(&path[..]).size(n as u32, n as u32).render();
+    let stroke = layout.dpi as f32 / 96. * if through { 1.5 } else { 1. };
+    let mut rim = Vec::new();
+    let side = n as f32 - stroke;
+    rim.add_round_rect(
+        (stroke / 2., stroke / 2.),
+        side,
+        side,
+        r - stroke / 2.,
+        r - stroke / 2.,
+    );
+    let mut outline = zeno::Stroke::new(stroke);
+    let dash = [d(5) as f32, d(3) as f32];
+    if through {
+        outline.dash(&dash, 0.);
+    }
+    let (border, _) = zeno::Mask::new(&rim[..])
+        .size(n as u32, n as u32)
+        .style(&outline)
+        .render();
+    let pitch = frame.w;
+    let mut put = |x, y, c, alpha: u32| {
+        let pixel = &mut frame.data[((a.t + y) * pitch + a.l + x) as usize];
+        *pixel = over(*pixel, c, alpha * opacity / 255);
+    };
+    for (i, (&v, &edge)) in mask.iter().zip(&border).enumerate() {
+        let c = if through {
+            raster::blend(fill, CAPTURE_FOCUS, edge as u32)
+        } else {
+            raster::blend(fill, 0x0f172a, edge as u32 * 36 / 255)
+        };
+        put(
+            i as i32 % n,
+            i as i32 / n,
+            c,
+            if inset {
+                v as u32 * 217 / 255
+            } else {
+                v as u32
+            },
+        );
+    }
+    let gap = (n - d(12)) / 2;
+    pin_glyph(d(12), |x, y, alpha| put(gap + x, gap + y, glyph, alpha));
 }
 
 struct Layer {
@@ -398,6 +519,7 @@ impl Layer {
                 }
             }
         }
+        marker(&mut frame, layout, content, opacity, mode);
         if opacity != 0 {
             badge(&mut frame, tag, layout.dpi, zoom, opacity, mode)?;
         }
@@ -689,6 +811,7 @@ impl Pin<'_> {
             && inside(next)
             && prev.image.w() == a.w()
             && prev.image.h() == a.h()
+            && prev.marker() == next.marker()
             && local(prev.badge(), prev.image) == local(next.badge(), a)
         {
             let view = self.view.as_mut().unwrap();
@@ -1002,15 +1125,27 @@ fn idle_pin_on_dark_and_fullscreen() {
             let c = layer.content;
             let w = layer.frame.w;
             let pixels = layer.frame.pixels();
-            assert_eq!(pixels[((c.t + 40) * w + c.l + 40) as usize], 0xff121212);
+            // Only the corner marker may cover the image interior.
+            let (marker, _) = layout.marker();
+            let margin = if screen == a { layout.px(1) } else { 0 };
+            let mut marked = false;
+            for y in margin..c.h() - margin {
+                for x in margin..c.w() - margin {
+                    let pixel = pixels[((c.t + y) * w + c.l + x) as usize];
+                    if marker.contains(pt(x, y)) {
+                        marked |= pixel != 0xff121212;
+                    } else {
+                        assert_eq!(pixel, 0xff121212, "({x},{y}) at {dpi} DPI");
+                    }
+                }
+            }
+            assert!(marked);
             if screen != a {
                 let x = c.l - layout.px(1) - 1;
                 let light = pixels[((c.t + 40) * w + x) as usize];
                 assert!(light & 255 > 190);
-                assert_eq!(pixels[(c.t * w + c.l) as usize], 0xff121212);
-            } else {
-                assert_ne!(pixels[(c.t * w + c.l) as usize], 0xff121212);
             }
+            assert_ne!(pixels[(c.t * w + c.l) as usize], 0xff121212);
         }
     }
 }
@@ -1034,4 +1169,65 @@ fn large_zoom_clips_before_allocation() {
         199
     );
     assert!(image.pixels.iter().all(|&v| v == 0x112233));
+}
+
+#[test]
+fn pin_marker_avoids_edges_and_tracks_dpi_not_zoom() {
+    for dpi in [96, 120, 144, 192, 288] {
+        let screen = area(-1920, -400, 1920, 1080);
+        let base = Layout {
+            image: area(-1500, -200, 600, 400),
+            screen,
+            dpi,
+        };
+        let d = |x| base.px(x);
+        let (corner, inset) = base.marker();
+        assert!(!inset);
+        assert_eq!(corner, area(-d(11), -d(11), d(22), d(22)));
+        assert!((corner.l + corner.r).abs() <= 1 && (corner.t + corner.b).abs() <= 1);
+        for image in [area(-1500, -200, 60, 40), area(-1500, -200, 3000, 2000)] {
+            assert_eq!(Layout { image, ..base }.marker().0, corner);
+        }
+        for image in [
+            area(-1920, 0, 90, 80),
+            area(-800, -400, 240, 100),
+            area(-1930, -410, 50, 60),
+            screen,
+        ] {
+            let (a, inside) = Layout { image, ..base }.marker();
+            assert!(inside && image.l + a.l >= screen.l && image.t + a.t >= screen.t);
+            assert_eq!(a.w(), d(22));
+        }
+    }
+}
+
+#[test]
+fn pin_marker_yields_to_small_toolbar_and_preserves_content() {
+    let layout = Layout {
+        image: area(100, 100, 80, 80),
+        screen: area(0, 0, 800, 600),
+        dpi: 96,
+    };
+    let mut frame = Surface::new(200, 200).unwrap();
+    let content = area(60, 60, 80, 80);
+    for y in content.t..content.b {
+        frame.data[(y * 200 + 60) as usize..(y * 200 + 140) as usize].fill(0xff121212);
+    }
+    let before = frame.data.clone();
+    marker(&mut frame, layout, content, 255, Mode::Normal);
+    assert!(frame.data == before);
+    marker(&mut frame, layout, content, 0, Mode::Normal);
+    assert!(
+        frame
+            .data
+            .contains(&(0xff000000 | possu_core::brand::BRAND))
+    );
+    assert!(frame.data.contains(&0xff1e293b));
+    assert_ne!(frame.data[60 * 200 + 60], before[60 * 200 + 60]);
+    for (i, pixel) in frame.data.iter().enumerate() {
+        let p = pt(i as i32 % 200, i as i32 / 200);
+        if content.contains(p) && (p.x >= content.l + 11 || p.y >= content.t + 11) {
+            assert_eq!(*pixel, before[i]);
+        }
+    }
 }

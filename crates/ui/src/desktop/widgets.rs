@@ -2,6 +2,13 @@
 use super::*;
 use cpui::{Bitmap, Style, Ui};
 
+pub(super) fn fixed_title_bar<'u, 'a>(ui: &'u mut Ui<'a>, style: Style) -> cpui::Container<'u, 'a> {
+    // CPUI dispatches title-bar maximize on primary release, even for a
+    // non-resizable window. Keep the same hit target but skip that dispatch.
+    let released = ui.input().released;
+    ui.container(style).when(!released, |bar| bar.drag_window())
+}
+
 pub struct Icon {
     pub name: &'static str,
     pub path: IconPath,
@@ -405,12 +412,11 @@ impl El {
         }
         let mut container = if self.scroll {
             ui.scroll().style(self.style)
+        } else if self.drag {
+            fixed_title_bar(ui, self.style)
         } else {
             ui.container(self.style)
         };
-        if self.drag {
-            container = container.drag_window();
-        }
         if let Some((scale, x, y)) = self.transform {
             container = container.scale(scale).translate(x, y);
         }
@@ -489,4 +495,51 @@ impl El {
             container.children(build);
         }
     }
+}
+
+#[test]
+fn title_bar_moves_without_maximizing() {
+    #[derive(Default)]
+    struct Window {
+        bar_double: bool,
+        item_double: bool,
+    }
+    impl cpui::App for Window {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let (_, bar) =
+                fixed_title_bar(ui, Style::row().w_fill().h(40)).children_with_response(|_| {});
+            self.bar_double |= bar.double_clicked();
+            let (_, item) = ui.row().w_fill().h(40).children_with_response(|_| {});
+            self.item_double |= item.double_clicked();
+        }
+    }
+    let mut app = Window::default();
+    let mut ctx = cpui::Context::new(cpui::Theme::light());
+    let mut target = cpui::Offscreen::new(240., 120., 1.).unwrap();
+    ctx.frame(&mut target, &mut app);
+    let mut now = std::time::Instant::now();
+    for y in [20., 60.] {
+        ctx.input.pointer = Some((30., y));
+        for down in [true, false, true, false] {
+            now += std::time::Duration::from_millis(40);
+            ctx.input.time = Some(now);
+            ctx.input.down = down;
+            ctx.input.pressed = down;
+            ctx.input.released = !down;
+            let out = ctx.frame(&mut target, &mut app);
+            assert!(!out.title_bar_double_click && out.window_maximized.is_none());
+        }
+    }
+    assert!(app.bar_double && app.item_double);
+    ctx.input.pointer = Some((30., 20.));
+    ctx.input.secondary = true;
+    assert_eq!(
+        ctx.frame(&mut target, &mut app).window_menu,
+        Some((30., 20.))
+    );
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut target, &mut app);
+    ctx.input.pointer = Some((55., 20.));
+    assert!(ctx.frame(&mut target, &mut app).drag_window);
 }

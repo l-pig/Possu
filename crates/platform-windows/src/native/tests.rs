@@ -277,7 +277,7 @@ fn move_delete_and_drag_toolbar() {
     e.press();
     e.motion(pt(420, 200));
     e.release();
-    assert_eq!(bars(&e).0.l, 412);
+    assert_eq!(bars(&e).0.l, e.state.bounds.r - draw::BAR_WIDTH);
     e.render(true);
     let mut second = e.output().unwrap();
     assert!(first.pixels() == second.pixels());
@@ -371,7 +371,7 @@ fn render_scene(picker: bool, scene: Option<Tool>) {
         drag_to(&mut e, pt(1916, 1364), pt(1916, 1364));
         assert_eq!(e.state.selected, Some(4));
         let bar = bars(&e).0;
-        assert_eq!(bar, area(420, 1648, 1700, 80));
+        assert_eq!(bar, area(348, 1648, 1772, 80));
         if picker {
             let opts = bars(&e).1;
             let button = pt(opts.r - e.state.px(19), opts.t + e.state.px(16));
@@ -474,7 +474,10 @@ fn scaled_hit_targets() {
         e.motion(pt(bar.l + e.state.px(509), bar.t + e.state.px(20)));
         assert_eq!(e.press(), Some(Action::Record));
         assert_eq!(e.key(KeyCode::KeyG), Some(Action::Record));
-        for (i, x) in [555, 591, 638, 674, 710, 789].into_iter().enumerate() {
+        e.motion(pt(bar.l + e.state.px(545), bar.t + e.state.px(20)));
+        assert_eq!(e.press(), Some(Action::Ocr));
+        assert_eq!(e.key(KeyCode::KeyW), Some(Action::Ocr));
+        for (i, x) in [591, 627, 674, 710, 746, 825].into_iter().enumerate() {
             e.motion(pt(bar.l + e.state.px(x), bar.t + e.state.px(20)));
             assert_eq!(e.press(), Some(ACTIONS[i]));
         }
@@ -1978,6 +1981,17 @@ fn stitch_pin() {
                 if self.stage == 0 {
                     assert_eq!(pixels[700 * 2560 + 560], possu_core::brand::BRAND);
                 }
+                // Native-resolution detail for reviewing the small marker on a 2x display.
+                let mut corner = Surface::software(220, 140).unwrap();
+                assert!(corner.copy(&mut shot, area(480, 410, 220, 140), 0, 0));
+                corner
+                    .encode(
+                        std::fs::File::create(format!(
+                            "../../target/capture-pin-{name}-corner.png"
+                        ))
+                        .unwrap(),
+                    )
+                    .unwrap();
                 shot.encode(
                     std::fs::File::create(format!("../../target/capture-pin-{name}.png")).unwrap(),
                 )
@@ -2046,7 +2060,7 @@ fn live_toolbar_pin() {
         let seq = GetClipboardSequenceNumber();
         let mut e = sample();
         let bar = bars(&e).0;
-        let click = pt(bar.l + 638, bar.t + 20);
+        let click = pt(bar.l + 674, bar.t + 20);
         let sel = e.state.sel;
         let worker = thread::spawn(move || {
             let find = |title| {
@@ -2226,6 +2240,411 @@ fn second_capture_activates_then_releases() {
             }
             assert!(n < 99, "activation was not forwarded");
             std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn ocr_cancel_and_empty_keep_selection() {
+    let mut e = sample();
+    e.state.chosen = false;
+    assert_eq!(e.key(KeyCode::KeyW), None);
+    e.state.chosen = true;
+    let sel = e.state.sel;
+    e.ocr = ocr::Status::Working(std::thread::spawn(|| {
+        Ok(("discard".into(), std::time::Duration::ZERO))
+    }));
+    let mut s = Session::new(&mut e);
+    assert!(s.input(Input::Key(KeyCode::KeyW, false)));
+    assert!(s.input(Input::Key(KeyCode::Escape, false)));
+    assert!(s.deadline().is_none());
+    assert!(matches!(e.ocr, ocr::Status::Idle));
+    e.ocr = ocr::Status::Working(std::thread::spawn(|| {
+        Ok((String::new(), std::time::Duration::ZERO))
+    }));
+    let mut s = Session::new(&mut e);
+    for _ in 0..100 {
+        assert!(s.input(Input::Timeout));
+        if s.deadline().unwrap() > std::time::Instant::now() + std::time::Duration::from_secs(1) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(matches!(e.ocr, ocr::Status::Notice(_)));
+    assert_eq!(e.state.sel, sel);
+    assert_eq!(e.state.history.marks.len(), 4);
+}
+
+#[test]
+#[ignore = "runs offline inference on a single launcher row"]
+fn ocr_window_narrow_selection() {
+    for scale in [1, 2] {
+        let mut src = Surface::software(800 * scale, 100 * scale).unwrap();
+        src.pixels().fill(0xfff0f6);
+        let row = area(20 * scale, 38 * scale, 760 * scale, 22 * scale);
+        draw::label(&mut src, row, "Visual Studio Code", 15 * scale, 0x191c1e);
+        let mut e = Editor::create(pt(0, 0), src, vec![]).unwrap();
+        e.state.dpi = 96 * scale;
+        e.state.sel = row;
+        e.state.chosen = true;
+        let ocr::Status::Working(job) = ocr::start(&mut e) else {
+            panic!("OCR did not start");
+        };
+        let (text, elapsed) = job.join().unwrap().unwrap();
+        assert!(!elapsed.is_zero());
+        assert_eq!(text.replace(' ', ""), "VisualStudioCode");
+        assert_eq!(e.state.sel, row);
+    }
+}
+
+#[test]
+#[ignore = "opens the OCR state on a synthetic isolated desktop and runs offline inference"]
+fn ocr_window() {
+    possu_capture::overlay::initialize(session::configure_loop).unwrap();
+    ocr_scene(1);
+    ocr_scene(2);
+}
+fn ocr_scene(scale: i32) {
+    unsafe {
+        let (w, h) = (1280 * scale, 1024 * scale);
+        let point = |x, y| pt(x * scale / 2, y * scale / 2);
+        let mut src = Surface::software(w, h).unwrap();
+        src.pixels().fill(0xf8fafc);
+        for (y, line) in [
+            (500, "文字识别"),
+            (730, "Hello 123"),
+            (920, "Secret API Key"),
+            (1130, "example@example.invalid"),
+        ] {
+            draw::label(
+                &mut src,
+                area(270 * scale, y * scale / 2, 740 * scale, 54 * scale),
+                line,
+                31 * scale,
+                0x0f172a,
+            );
+        }
+        let mut e = Editor::create(point(0, 0), src, vec![]).unwrap();
+        e.state.dpi = 96 * scale;
+        let owner = window(&mut e).unwrap();
+        drag_to(&mut e, point(440, 360), point(2120, 1400));
+        e.state.tool = Some(Tool::Mosaic);
+        drag_to(&mut e, point(600, 910), point(1950, 1040));
+        drag_to(&mut e, point(600, 1120), point(1950, 1260));
+        e.state.tool = None;
+        e.state.selected = None;
+        e.motion(point(1500, 1300));
+        let mut session = Session::new(&mut e);
+        assert!(session.input(Input::Key(KeyCode::KeyW, false)));
+        let capture = |session: &mut Session<'_>, name: &str| {
+            session.redraw();
+            owner.present(session.frame(), (w, h));
+            if scale == 1 {
+                let mut shot = backend::snapshot(owner.raw(), w, h);
+                assert!(shot.rgb() == session.frame());
+                shot.encode(
+                    std::fs::File::create(format!("../../target/{name}-window.png")).unwrap(),
+                )
+                .unwrap();
+            }
+        };
+        capture(&mut session, "ocr");
+        if scale == 2 {
+            e.frame
+                .encode(std::fs::File::create("../../target/ocr-frame.png").unwrap())
+                .unwrap();
+        }
+        let ocr::Status::Working(job) = std::mem::replace(&mut e.ocr, ocr::Status::Idle) else {
+            panic!("OCR did not start")
+        };
+        let (text, elapsed) = job.join().unwrap().unwrap();
+        assert!(!elapsed.is_zero());
+        assert_eq!(text.replace(' ', ""), "文字识别\r\nHello123");
+        e.ocr = ocr::Status::publish(&mut e, Ok((text, elapsed)), |_| Ok(()));
+        let capture_selected = |e: &mut Editor, name: &str| {
+            let (start, end) = e.results.as_ref().unwrap().second_line_suffix(e);
+            let mut session = Session::new(e);
+            for (button, p) in [
+                (Button::Down, start),
+                (Button::Move, end),
+                (Button::Up, end),
+            ] {
+                assert!(session.input(Input::Pointer(button, p, None, 0)));
+            }
+            capture(&mut session, name);
+        };
+        capture_selected(&mut e, "ocr-success");
+        if scale == 2 {
+            e.frame
+                .encode(std::fs::File::create("../../target/ocr-success-frame.png").unwrap())
+                .unwrap();
+        }
+        // Exercise a deterministic long result independently of engine segmentation.
+        let long = [
+            "文字识别",
+            "Hello 123",
+            "会议记录",
+            "项目进度与后续安排",
+            "确认交付时间",
+            "检查截图中的文字",
+            "支持多行选择与复制",
+            "保留原始换行",
+            "调整选区后重新识别",
+            "离线处理",
+            "无需上传图片",
+            "完成",
+        ]
+        .join("\r\n");
+        e.ocr = ocr::Status::publish(
+            &mut e,
+            Ok((long, std::time::Duration::from_millis(1234))),
+            |_| Ok(()),
+        );
+        capture_selected(&mut e, "ocr-long");
+        if scale == 2 {
+            e.frame
+                .encode(std::fs::File::create("../../target/ocr-long-frame.png").unwrap())
+                .unwrap();
+        }
+        let mut session = Session::new(&mut e);
+        assert!(session.input(Input::Timeout));
+        session.redraw();
+        owner.present(session.frame(), (w, h));
+        assert!(session.input(Input::Key(KeyCode::KeyW, false)));
+        assert!(matches!(e.ocr, ocr::Status::Working(_)));
+        assert!(Session::new(&mut e).input(Input::Key(KeyCode::Escape, false)));
+        assert_eq!(e.state.history.marks.len(), 2);
+        assert_eq!(
+            e.state.sel,
+            Area::between(point(440, 360), point(2120, 1400))
+        );
+    }
+}
+
+#[test]
+fn ocr_success_keeps_selection_and_accepts_first_edit() {
+    let mut e = sample();
+    let sel = e.state.sel;
+    let before = e.output().unwrap();
+    e.ocr = ocr::Status::Copied(2);
+    let mut session = Session::new(&mut e);
+    assert!(session.input(Input::Timeout));
+    assert!(session.deadline().is_none());
+    assert!(e.state.chosen);
+    assert_eq!(e.state.sel, sel);
+    assert_eq!(e.output().unwrap().rgb(), before.rgb());
+
+    e.ocr = ocr::Status::Copied(2);
+    assert!(Session::new(&mut e).input(Input::Key(KeyCode::KeyA, false)));
+    assert_eq!(e.state.tool, Some(Tool::Arrow));
+
+    e.ocr = ocr::Status::Copied(2);
+    let mut session = Session::new(&mut e);
+    for (button, p) in [
+        (Button::Down, pt(620, 405)),
+        (Button::Move, pt(740, 475)),
+        (Button::Up, pt(740, 475)),
+    ] {
+        assert!(session.input(Input::Pointer(button, p, None, 0)));
+    }
+    assert_eq!(e.state.history.marks.len(), 5);
+    assert_eq!(e.state.history.marks[4].tool, Tool::Arrow);
+    e.state.history.undo();
+    assert_eq!(e.output().unwrap().rgb(), before.rgb());
+    e.ocr = ocr::Status::Copied(2);
+    let mut session = Session::new(&mut e);
+    for (button, p) in [
+        (Button::Down, pt(sel.l, sel.t)),
+        (Button::Move, pt(sel.l - 20, sel.t - 10)),
+        (Button::Up, pt(sel.l - 20, sel.t - 10)),
+    ] {
+        assert!(session.input(Input::Pointer(button, p, None, 0)));
+    }
+    assert_eq!(
+        e.state.sel,
+        Area {
+            l: sel.l - 20,
+            t: sel.t - 10,
+            ..sel
+        }
+    );
+    assert_eq!(e.state.history.marks.len(), 4);
+}
+
+#[test]
+#[ignore = "replays deterministic mouse handwriting in an isolated capture window"]
+fn stitch_mouse_ink() {
+    unsafe {
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
+        let mut src = Surface::software(1280, 1024).unwrap();
+        src.pixels().fill(0xffffff);
+        let mut e = Editor::create(pt(0, 0), src, vec![]).unwrap();
+        let owner = window(&mut e).unwrap();
+        e.state.sel = area(260, 300, 760, 300);
+        e.state.chosen = true;
+        e.state.tool = Some(Tool::Pen);
+        // Same repeatable mouse wobble on dots, turns, diagonals and a loop.
+        let mut sample = 0;
+        for path in [
+            &[(119, 43), (134, 49), (147, 59)][..],
+            &[
+                (92, 92),
+                (125, 87),
+                (146, 86),
+                (145, 150),
+                (144, 232),
+                (139, 238),
+                (117, 222),
+            ],
+            &[
+                (46, 136),
+                (105, 129),
+                (95, 154),
+                (76, 180),
+                (54, 202),
+                (29, 220),
+            ],
+            &[(220, 91), (199, 112), (169, 134)],
+            &[(146, 116), (166, 151), (193, 184), (223, 207), (250, 219)],
+            &[(303, 80), (310, 209)],
+            &[(305, 81), (454, 73), (444, 201)],
+            &[(310, 202), (447, 197)],
+            &[
+                (515, 161),
+                (528, 180),
+                (550, 182),
+                (587, 146),
+                (610, 107),
+                (616, 71),
+                (604, 60),
+                (587, 72),
+                (574, 109),
+                (569, 156),
+                (584, 199),
+                (610, 222),
+                (646, 216),
+                (685, 187),
+                (719, 144),
+            ],
+        ] {
+            let point = |(x, y)| pt(260 + x, 300 + y);
+            e.motion(point(path[0]));
+            e.input = Default::default();
+            e.press();
+            for pair in path.windows(2) {
+                let (a, b) = (point(pair[0]), point(pair[1]));
+                let n = (a.x - b.x).abs().max((a.y - b.y).abs()) / 2;
+                for i in 1..=n {
+                    sample += 1;
+                    e.input.time_ms += [4, 7, 6, 9, 5][sample % 5];
+                    let jitter = if i == n {
+                        0
+                    } else {
+                        [0, 1, 2, 0, -1, -2, -1, 1, -1, 0, 1][sample % 11]
+                    };
+                    e.motion(pt(
+                        a.x + (b.x - a.x) * i / n + jitter,
+                        a.y + (b.y - a.y) * i / n - jitter,
+                    ));
+                }
+            }
+            e.release();
+        }
+        assert_eq!(e.state.history.marks.len(), 9);
+        e.motion(pt(120, 120));
+        assert!(e.render(true));
+        owner.present(e.frame.rgb(), (1280, 1024));
+        let mut shot = backend::snapshot(owner.raw(), 1280, 1024);
+        assert_eq!(shot.pixels(), e.frame.pixels());
+        shot.encode(std::fs::File::create("../../target/mouse-ink-window.png").unwrap())
+            .unwrap();
+        e.output()
+            .unwrap()
+            .encode(std::fs::File::create("../../target/mouse-ink.png").unwrap())
+            .unwrap();
+    }
+}
+
+fn mosaic_gesture(e: &mut Editor) {
+    e.motion(pt(590, 656));
+    e.press();
+    for p in [
+        pt(635, 653),
+        pt(702, 658),
+        pt(757, 653),
+        pt(795, 657),
+        pt(848, 655),
+    ] {
+        e.motion(p);
+    }
+    e.release();
+}
+
+#[test]
+fn mosaic_modes_and_history() {
+    let mut e = sample();
+    e.key(KeyCode::KeyM);
+    assert!(!e.state.mosaic_brush);
+    let before = e.output().unwrap();
+    for dpi in [96, 120, 144, 192] {
+        e.state.dpi = dpi;
+        for i in [1, 2, 4, 3, 0] {
+            let cell = draw::mosaic_cells(&e, bars(&e).1)[i];
+            e.motion(pt(cell.l + cell.w() / 2, cell.t + cell.h() / 2));
+            e.press();
+            e.release();
+            assert_eq!(e.state.mosaic_brush, i != 0);
+            if i >= 2 {
+                assert_eq!(e.state.mosaic_width, 2 * (i as i32 - 1));
+            }
+        }
+    }
+    e.state.dpi = 96;
+    e.key(KeyCode::KeyM);
+    assert!(e.state.mosaic_brush);
+    mosaic_gesture(&mut e);
+    assert_eq!(e.state.history.marks.len(), 5);
+    let after = e.output().unwrap();
+    assert!(before.rgb() != after.rgb());
+    e.state.history.undo();
+    assert!(e.output().unwrap().rgb() == before.rgb());
+    e.state.history.redo();
+    assert!(e.output().unwrap().rgb() == after.rgb());
+    e.key(KeyCode::KeyV);
+    e.motion(pt(700, 656));
+    e.press();
+    e.release();
+    assert_eq!(e.state.selected, Some(4));
+    e.key(KeyCode::Delete);
+    assert!(e.output().unwrap().rgb() == before.rgb());
+}
+
+#[test]
+#[ignore = "real Windows capture editor for the two mosaic modes"]
+fn stitch_mosaic() {
+    unsafe {
+        possu_capture::overlay::initialize(session::configure_loop).unwrap();
+        let mut e = sample();
+        let owner = window(&mut e).unwrap();
+        for name in ["rect", "brush"] {
+            e.key(KeyCode::KeyM);
+            if name == "brush" {
+                mosaic_gesture(&mut e);
+            }
+            e.motion(pt(873, 655));
+            assert!(e.render(true));
+            owner.present(e.frame.rgb(), (1280, 1024));
+            let mut shot = backend::snapshot(owner.raw(), 1280, 1024);
+            assert!(shot.pixels() == e.frame.pixels());
+            shot.encode(std::fs::File::create(format!("../../target/mosaic-{name}.png")).unwrap())
+                .unwrap();
+            e.output()
+                .unwrap()
+                .encode(
+                    std::fs::File::create(format!("../../target/mosaic-{name}-export.png"))
+                        .unwrap(),
+                )
+                .unwrap();
         }
     }
 }

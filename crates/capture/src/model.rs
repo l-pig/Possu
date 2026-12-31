@@ -128,6 +128,7 @@ pub struct Mark {
     pub start: Point,
     pub end: Point,
     pub path: Vec<Point>,
+    pub mosaic_brush: bool,
     pub(crate) samples: Vec<crate::brush::Sample>,
     pub flex: u8,
     pub(crate) cuts: Vec<crate::eraser::Cut>,
@@ -145,6 +146,7 @@ impl Mark {
             start: p,
             end: p,
             path: vec![p],
+            mosaic_brush: false,
             samples: Vec::new(),
             flex: 10,
             cuts: Vec::new(),
@@ -157,7 +159,7 @@ impl Mark {
         if self.tool.brush() {
             return self.brush_to(p, Default::default());
         }
-        if self.tool == Tool::Eraser && self.end != p {
+        if (self.tool == Tool::Eraser || self.mosaic_brush) && self.end != p {
             self.path.push(p);
         }
         self.end = p;
@@ -166,6 +168,7 @@ impl Mark {
         match self.tool {
             Tool::Text => !self.text.is_empty(),
             Tool::Eraser => false,
+            Tool::Mosaic if self.mosaic_brush => true,
             Tool::Number | Tool::Pen | Tool::Highlighter => true,
             Tool::Arrow => self.start != self.end,
             _ => self.start.x != self.end.x && self.start.y != self.end.y,
@@ -238,6 +241,9 @@ impl Mark {
             .collect()
     }
     pub fn hit(&self, p: Point) -> bool {
+        if self.mosaic_brush {
+            return self.mosaic_hit(p);
+        }
         if self.tool.brush() {
             return self.cut_alpha(p) < 128 && self.brush_hit(p);
         }
@@ -268,6 +274,9 @@ impl Mark {
     }
 
     pub fn bounds(&self) -> Area {
+        if self.mosaic_brush {
+            return self.mosaic_bounds();
+        }
         let p = self.start;
         let mut a = match self.tool {
             Tool::Number => {
